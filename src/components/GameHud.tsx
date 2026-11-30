@@ -1,5 +1,9 @@
+import { CITY_SCALE } from '../game/scale-config';
 import React, { useEffect, useRef } from 'react';
+import { STREETS, sampleStreet } from '../game/city-plan';
 import type { BuildingRect, HudSnapshot, MinimapData } from '../game/types';
+
+const MINIMAP_STREETS=STREETS.map(street=>({width:street.width*CITY_SCALE,samples:sampleStreet(street,12).map(p=>({...p,x:p.x*CITY_SCALE,z:p.z*CITY_SCALE}))}));
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -34,71 +38,56 @@ export const GameHud: React.FC<GameHudProps> = ({
 }) => {
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Draw crisp minimap synced to expanded 1,440m open-world city, Harbor Island & 14 traffic cars
+  // Cache the large city layer; only moving markers redraw at 30 Hz.
   useEffect(() => {
-    let raf = 0;
-    const renderMap = () => {
-      const canvas = mapCanvasRef.current;
-      const data = minimapRef.current;
-      if (canvas && data) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const size = 128;
-          const worldSpan = 1440; // -720..+720 covering WORLD_PLAYABLE_RADIUS = 680 + outer rim
-          const toPx = (wx: number) => ((wx + worldSpan / 2) / worldSpan) * size;
-          const toLen = (len: number) => (len / worldSpan) * size;
-
-          ctx.clearRect(0, 0, size, size);
+    const canvas=mapCanvasRef.current;if(!canvas)return;
+    const ctx=canvas.getContext('2d');if(!ctx)return;
+    const background=document.createElement('canvas'),back=background.getContext('2d');if(!back)return;
+    const mapContext=ctx;
+    const size=512,worldSpan=1440*CITY_SCALE;
+    const toPx=(world:number)=>((world+worldSpan/2)/worldSpan)*size;
+    const toLen=(length:number)=>(length/worldSpan)*size;
+    let raf=0,lastPaint=-Infinity,mapRevision=-1;
+    const resizeMap=()=>{
+      const side=Math.max(1,canvas.getBoundingClientRect().width),pixels=Math.round(side*Math.min(2,window.devicePixelRatio||1));
+      canvas.width=canvas.height=background.width=background.height=pixels;
+      mapContext.setTransform(pixels/size,0,0,pixels/size,0,0);
+      back.setTransform(pixels/size,0,0,pixels/size,0,0);
+      const ctx=back;
           // Outer mountain rim border backdrop
           ctx.fillStyle = '#475569';
           ctx.fillRect(0, 0, size, size);
           // Inner playable terrain basin
           ctx.fillStyle = '#334155';
-          ctx.fillRect(toPx(-640), toPx(-640), toLen(1280), toLen(1280));
+          ctx.fillRect(toPx(-640*CITY_SCALE), toPx(-640*CITY_SCALE), toLen(1280*CITY_SCALE), toLen(1280*CITY_SCALE));
 
           // Zones (water, hills, Central Park base layer)
           for (const r of minimapRects) {
+            if(r.disabled)continue;
             const rx = toPx(r.x - r.w / 2);
             const rz = toPx(r.z - r.d / 2);
             const rw = toLen(r.w);
             const rd = toLen(r.d);
-            if (r.kind === 'water') ctx.fillStyle = '#0284c7';
+            if (r.kind === 'water') ctx.fillStyle = '#5d8aab';
             else if (r.kind === 'hill') ctx.fillStyle = '#4d7c0f';
-            else if (r.kind === 'park') ctx.fillStyle = '#22c55e';
+            else if (r.kind === 'park') ctx.fillStyle = '#6f967a';
             else continue;
             ctx.fillRect(rx, rz, rw, rd);
           }
 
-          // Road Network matching world.ts
-          ctx.fillStyle = '#1e293b';
-          const roadMid = toPx(0);
-          // Central E-W Grand Highway (x: -636..636) & Central N-S Blvd (z: -636..112)
-          ctx.fillRect(toPx(-636), roadMid - 1.5, toLen(1272), 3);
-          ctx.fillRect(roadMid - 1.5, toPx(-636), 3, toLen(748));
-
-          // E-W Highways: z = -540, -320, -120, 112
-          ctx.fillRect(toPx(-584), toPx(-540) - 1, toLen(1168), 2);
-          ctx.fillRect(toPx(-604), toPx(-320) - 1, toLen(1208), 2);
-          ctx.fillRect(toPx(-604), toPx(-120) - 1, toLen(1208), 2);
-          ctx.fillRect(toPx(-604), toPx(112) - 1, toLen(1208), 2);
-
-          // Harbor Island E-W & N-S avenues
-          ctx.fillRect(toPx(-445), toPx(285) - 1, toLen(890), 2);
-          ctx.fillRect(toPx(-445), toPx(480) - 1, toLen(890), 2);
-          ctx.fillRect(roadMid - 1.2, toPx(285), 2.4, toLen(297));
-          ctx.fillRect(toPx(-240) - 1, toPx(285), 2, toLen(265));
-          ctx.fillRect(toPx(240) - 1, toPx(285), 2, toLen(265));
-
-          // Mainland N-S corridors: x = -540, -320, -120, 120, 320, 540
-          for (const xRoad of [-120, 120]) {
-            ctx.fillRect(toPx(xRoad) - 1, toPx(-604), 2, toLen(716));
-          }
-          for (const xRoad of [-540, -320, 320, 540]) {
-            ctx.fillRect(toPx(xRoad) - 1, toPx(-540), 2, toLen(652));
+          // Draw the same curved network used by the driving world.
+          ctx.strokeStyle = '#1d2e3c'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+          for (const street of MINIMAP_STREETS) {
+            const samples = street.samples;
+            ctx.lineWidth = Math.max(1.1, toLen(street.width));
+            ctx.beginPath();
+            samples.forEach((point, index) => { if (!index) ctx.moveTo(toPx(point.x), toPx(point.z)); else ctx.lineTo(toPx(point.x), toPx(point.z)); });
+            ctx.stroke();
           }
 
           // Grand Harbor Bridge & Solid / Enterable Buildings on top of roads
           for (const r of minimapRects) {
+            if(r.disabled)continue;
             if (r.kind === 'water' || r.kind === 'hill' || r.kind === 'park') continue;
             const rx = toPx(r.x - r.w / 2);
             const rz = toPx(r.z - r.d / 2);
@@ -111,6 +100,15 @@ export const GameHud: React.FC<GameHudProps> = ({
             ctx.fillRect(rx, rz, rw, rd);
           }
 
+
+    };
+    resizeMap();const observer=new ResizeObserver(resizeMap);observer.observe(canvas);
+    const renderMap=(now:number)=>{
+      raf=requestAnimationFrame(renderMap);
+      if(now-lastPaint<1000/30)return;lastPaint=now;
+      const data=minimapRef.current;if(!data)return;
+      if((data.mapRevision??0)!==mapRevision){mapRevision=data.mapRevision??0;resizeMap();}
+      ctx.clearRect(0,0,size,size);ctx.drawImage(background,0,0,size,size);
           // Pickups & Civilian Traffic
           for (const ent of data.entities) {
             const ex = toPx(ent.x);
@@ -118,10 +116,10 @@ export const GameHud: React.FC<GameHudProps> = ({
             ctx.beginPath();
             if (ent.type === 'pickup') {
               ctx.fillStyle = '#4ade80';
-              ctx.arc(ex, ez, 2.0, 0, Math.PI * 2);
+              ctx.arc(ex, ez, 4.0, 0, Math.PI * 2);
             } else {
               ctx.fillStyle = '#f8fafc';
-              ctx.arc(ex, ez, 2.3, 0, Math.PI * 2);
+              ctx.arc(ex, ez, 4.5, 0, Math.PI * 2);
             }
             ctx.fill();
           }
@@ -134,22 +132,19 @@ export const GameHud: React.FC<GameHudProps> = ({
           ctx.rotate(-data.playerHeading + Math.PI);
           ctx.fillStyle = '#facc15';
           ctx.strokeStyle = '#0f172a';
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 2.2;
           ctx.beginPath();
-          ctx.moveTo(0, -5.5);
-          ctx.lineTo(4, 4.5);
-          ctx.lineTo(-4, 4.5);
+          ctx.moveTo(0, -10);
+          ctx.lineTo(7, 8);
+          ctx.lineTo(-7, 8);
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
           ctx.restore();
-        }
-      }
-      raf = requestAnimationFrame(renderMap);
     };
-    raf = requestAnimationFrame(renderMap);
-    return () => cancelAnimationFrame(raf);
-  }, [minimapRects, minimapRef]);
+    raf=requestAnimationFrame(renderMap);
+    return ()=>{cancelAnimationFrame(raf);observer.disconnect();};
+  },[minimapRects,minimapRef]);
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 md:p-5">
@@ -301,15 +296,18 @@ export const GameHud: React.FC<GameHudProps> = ({
         >
           <canvas
             ref={mapCanvasRef}
-            width={128}
-            height={128}
-            className="w-28 h-28 md:w-32 md:h-32 rounded-lg block"
+            width={512}
+            height={512}
+            aria-label="도시 미니맵"
+            role="img"
+            className="rounded-lg block aspect-square"
+            style={{width:'min(409.6px, calc(40vw - 33.6px), calc(80dvh - 152px))',height:'auto'}}
           />
         </div>
 
         {/* Bottom-Right Speedometer, Smash Count & Nitro (No HP Limit!) */}
         <div
-          className="rounded-xl px-4 py-3 border-2 border-slate-900 shadow-[0_4px_0_rgba(15,23,42,0.85)] min-w-[210px]"
+          className="rounded-xl px-4 py-3 border-2 border-slate-900 shadow-[0_4px_0_rgba(15,23,42,0.85)] w-[210px] max-w-[calc(50vw-24px)] md:max-w-none shrink-0"
           style={{ backgroundColor: 'rgba(15, 23, 42, 0.86)' }}
         >
           <div className="flex items-baseline justify-between mb-2">
@@ -327,7 +325,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
           {/* Smashed Objects Counter */}
           <div className="flex items-center justify-between text-[11px] font-bold text-slate-300 mb-2 pb-1.5 border-b border-slate-700/80">
-            <span>파괴 오브젝트</span>
+            <span>파괴 오브젝트 · 브레이크 [Shift]</span>
             <span className="text-orange-400 font-black tabular-nums">
               {hud.propsSmashed.toLocaleString()}개
             </span>
@@ -336,7 +334,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           {/* Nitro Boost Bar */}
           <div>
             <div className="flex justify-between text-[10px] font-bold text-slate-300 mb-0.5">
-              <span>니트로 [Shift]</span>
+              <span>니트로 [Ctrl] · 점프 [Space]</span>
               <span className="tabular-nums">{Math.round((hud.nitro / hud.maxNitro) * 100)}%</span>
             </div>
             <div className="h-2.5 w-full bg-slate-800 rounded-full overflow-hidden border border-slate-950">

@@ -1,6 +1,9 @@
+import { styleSceneObject } from './scene-look';
 import * as THREE from 'three';
-import { groundHeightAt } from './rules';
+import { worldGroundHeightAt as groundHeightAt } from './world-scale';
 import type { FracturePieceTemplate } from './types';
+import { SkidTrails } from './skid-trails';
+import {impactMotion} from './impact-response';
 
 interface ParticleSlot {
   active: boolean;
@@ -20,12 +23,6 @@ interface ParticleSlot {
   color: THREE.Color;
 }
 
-interface SkidSlot {
-  active: boolean;
-  life: number;
-  maxLife: number;
-}
-
 interface FragmentSlot {
   active: boolean;
   mesh: THREE.Mesh;
@@ -39,10 +36,10 @@ interface FragmentSlot {
   maxLife: number;
   baseScale: [number, number, number];
   halfH: number;
+  bounce?:number;
 }
 
 const MAX_PARTICLES = 520;
-const MAX_SKIDS = 260;
 const MAX_FRAGMENTS = 160;
 
 const _dummyObj = new THREE.Object3D();
@@ -53,14 +50,13 @@ const _tmpEuler = new THREE.Euler();
 
 export class ParticleSystem {
   public readonly mesh: THREE.InstancedMesh;
-  public readonly skidMesh: THREE.InstancedMesh;
+  public readonly skidMesh: THREE.Mesh;
   public readonly fragmentGroup: THREE.Group;
 
   private readonly slots: ParticleSlot[] = [];
-  private readonly skidSlots: SkidSlot[] = [];
+  private readonly skidTrails = new SkidTrails();
   private readonly fragments: FragmentSlot[] = [];
   private cursor = 0;
-  private skidCursor = 0;
   private fragCursor = 0;
 
   constructor() {
@@ -100,29 +96,7 @@ export class ParticleSystem {
       this.mesh.setColorAt(i, _tmpColor.setHex(0xffffff));
     }
 
-    // Road skid mark decals
-    const skidGeo = new THREE.PlaneGeometry(0.38, 1.0);
-    skidGeo.rotateX(-Math.PI / 2);
-    const skidMat = new THREE.MeshBasicMaterial({
-      color: 0x181a1f,
-      transparent: true,
-      opacity: 0.52,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    this.skidMesh = new THREE.InstancedMesh(skidGeo, skidMat, MAX_SKIDS);
-    this.skidMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.skidMesh.frustumCulled = false;
-
-    for (let i = 0; i < MAX_SKIDS; i++) {
-      this.skidSlots.push({ active: false, life: 0, maxLife: 7 });
-      _dummyObj.position.set(0, -100, 0);
-      _dummyObj.scale.setScalar(0.001);
-      _dummyObj.updateMatrix();
-      this.skidMesh.setMatrixAt(i, _dummyObj.matrix);
-    }
+    this.skidMesh = this.skidTrails.mesh;
 
     // Pooled 3D multi-piece fracture debris meshes
     this.fragmentGroup = new THREE.Group();
@@ -150,6 +124,8 @@ export class ParticleSystem {
     }
   }
 
+  public clearFracturePieces():void {for(const fragment of this.fragments){fragment.active=false;fragment.mesh.visible=false;}}
+
   public spawnFracturePieces(
     originX: number,
     originY: number,
@@ -159,16 +135,24 @@ export class ParticleSystem {
     dirX: number,
     dirZ: number,
     impactSpeed: number,
+    options?:{mass?:number;structure?:boolean},
   ): void {
-    const pushBase = Math.min(26, Math.max(8, impactSpeed * 1.15));
-
+    const weights=parts.map(part=>{
+      if(!part.geometry.boundingBox)part.geometry.computeBoundingBox();
+      const size=part.geometry.boundingBox!.getSize(_tmpVec);
+      return Math.max(.001,Math.abs(size.x*part.localScale[0])*Math.abs(size.z*part.localScale[2])*Math.max(.025,Math.abs(size.y*part.localScale[1])));
+    });
+    const totalWeight=weights.reduce((sum,weight)=>sum+weight,0)||1;
     for (let i = 0; i < parts.length; i++) {
       const tpl = parts[i];
+      const mass=tpl.mass??Math.max(2,(options?.mass??18)*Math.sqrt(weights[i]/totalWeight));
+      const motion=impactMotion(impactSpeed,mass,options?.structure);
       const slot = this.fragments[this.fragCursor];
       this.fragCursor = (this.fragCursor + 1) % MAX_FRAGMENTS;
 
       slot.mesh.geometry = tpl.geometry;
       slot.mesh.material = tpl.material;
+      styleSceneObject(slot.mesh);
 
       // Transform local piece offset into world coordinates
       _tmpVec.set(tpl.localPos[0], tpl.localPos[1], tpl.localPos[2]).applyQuaternion(originQuat);
@@ -188,18 +172,21 @@ export class ParticleSystem {
       const sinA = Math.sin(spreadAngle);
       const sdx = dirX * cosA - dirZ * sinA;
       const sdz = dirX * sinA + dirZ * cosA;
-      const spdScale = 0.65 + Math.random() * 0.75;
+      const spdScale = 0.8 + Math.random() * 0.35;
 
       slot.active = true;
-      slot.vx = sdx * pushBase * spdScale + (Math.random() - 0.5) * 5;
-      slot.vy = 5.0 + Math.random() * 7.5 + (tpl.localPos[1] > 1.5 ? 2.5 : 0);
-      slot.vz = sdz * pushBase * spdScale + (Math.random() - 0.5) * 5;
-      slot.rx = (Math.random() - 0.5) * 11;
-      slot.ry = (Math.random() - 0.5) * 11;
-      slot.rz = (Math.random() - 0.5) * 11;
-      slot.maxLife = 2.6 + Math.random() * 0.9;
+      slot.vx = sdx * motion.horizontal * spdScale + (Math.random() - 0.5) * motion.horizontal*.4;
+      slot.vy = motion.upward*(.7+Math.random()*.6)-(options?.structure ? .7 : 0);
+      slot.vz = sdz * motion.horizontal * spdScale + (Math.random() - 0.5) * motion.horizontal*.4;
+      slot.rx = (Math.random() - 0.5) * motion.spin;
+      slot.ry = (Math.random() - 0.5) * motion.spin;
+      slot.rz = (Math.random() - 0.5) * motion.spin;
+      slot.bounce=motion.bounce;
+      slot.maxLife = (options?.structure?3.7:2.6) + Math.random() * 0.9;
       slot.life = slot.maxLife;
-      slot.halfH = 0.25;
+      if(!tpl.geometry.boundingBox)tpl.geometry.computeBoundingBox();
+      const bounds=tpl.geometry.boundingBox!;
+      slot.halfH = Math.max(.025,Math.min(.35,(bounds.max.y-bounds.min.y)*Math.abs(tpl.localScale[1])*.35));
     }
   }
 
@@ -246,23 +233,20 @@ export class ParticleSystem {
     }
   }
 
-  public spawnSkid(x: number, y: number, z: number, yaw: number): void {
-    const idx = this.skidCursor;
-    this.skidCursor = (this.skidCursor + 1) % MAX_SKIDS;
-    const slot = this.skidSlots[idx];
-    slot.active = true;
-    slot.life = 7.5;
-    slot.maxLife = 7.5;
+  public addSkidPoint(wheel: 0 | 1, point: THREE.Vector3Like, normal: THREE.Vector3Like, width: number): void {
+    this.skidTrails.addPoint(wheel, point, normal, width);
+  }
 
-    _dummyObj.position.set(x, y + 0.04, z);
-    _dummyObj.rotation.set(0, yaw, 0);
-    _dummyObj.scale.set(1, 1, 1);
-    _dummyObj.updateMatrix();
-    this.skidMesh.setMatrixAt(idx, _dummyObj.matrix);
-    this.skidMesh.instanceMatrix.needsUpdate = true;
+  public endSkidTrails(wheel?: 0 | 1): void {
+    this.skidTrails.end(wheel);
+  }
+
+  public clearSkidTrails(): void {
+    this.skidTrails.clear();
   }
 
   public update(dt: number): void {
+    this.skidTrails.update(dt);
     let anyUpdated = false;
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const s = this.slots[i];
@@ -320,15 +304,16 @@ export class ParticleSystem {
       if (ny < gY) {
         ny = gY;
         if (Math.abs(f.vy) > 1.8) {
-          f.vy = -f.vy * 0.42;
+          f.vy = -f.vy * (f.bounce??.2);
         } else {
           f.vy = 0;
         }
-        f.vx *= 0.78;
-        f.vz *= 0.78;
-        f.rx *= 0.75;
-        f.ry *= 0.75;
-        f.rz *= 0.75;
+        const friction=Math.exp(-7*dt);
+        f.vx *= friction;
+        f.vz *= friction;
+        f.rx *= friction;
+        f.ry *= friction;
+        f.rz *= friction;
       }
 
       f.mesh.position.set(nx, ny, nz);
@@ -347,7 +332,6 @@ export class ParticleSystem {
   public dispose(): void {
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
-    this.skidMesh.geometry.dispose();
-    (this.skidMesh.material as THREE.Material).dispose();
+    this.skidTrails.dispose();
   }
 }

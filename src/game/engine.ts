@@ -1,34 +1,50 @@
+import { TRAFFIC_TYPES, TRAFFIC_SPECS } from './rc-vehicles';
+import { TrafficRoute,advanceTraffic,createTrafficPose } from './traffic-motion';
+import { CameraFollow,cameraImpactOffset } from './camera-follow';
+import { BuildingDemolition,buildingFragments,disposeBuildingFragments } from './demolition';
+import {propImpactMass,impactMotion,impactVehicleRetention,buildingImpactMass,trafficImpactMass} from './impact-response';
+import { addPlayerCollisionShapes } from './vehicle-body';
+import { VehicleJump } from './vehicle-jump';
+import { CityBroadphase } from './city-broadphase';
+import { useCityCollisionMatrices } from './city-collision-matrix';
+import { findFixtureContact } from './fixture-contact';
+import { ExplosionSystem } from './explosions';
+import { ExplosionLights } from './explosion-lights';
+import { isObjectVisible, updateOccluderOpacity } from './camera-occlusion';
+import { SimulationClock } from './simulation-clock';
+import { SceneryLod } from './scenery-lod';
+import { CITY_SCALE, PLAYER_SCALE, TRAFFIC_SCALE } from './scale-config';
+import { compactCar, worldSurfaceHeightAt, worldGroundHeightAt as groundHeightAt, worldBridgeHeightAt as bridgeDeckHeightAt, worldZoneName as getCityZoneName } from './world-scale';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   applySmashScore,
-  bridgeDeckHeightAt,
   CAMERA_OFFSETS,
   clampVehicleAboveGround,
   COLLISION_GROUPS,
   computeAntiRollCorrection,
   computeBoostDirection,
   computeCeilingCameraClearance,
-  computeLateralGripVelocity,
   computeMidAirUprightAngularVelocity,
   computeSelfRightingHopImpulse,
-  getCityZoneName,
   getPropSmashMinSpeedKmh,
-  groundHeightAt,
   isPointInsideBox,
   preserveCollisionMomentum,
   resolveSolidBuildingOverlap,
   segmentBoxHitFraction,
-  shouldSkipDeckOcclusion,
-  snapToShadowTexel,
-  VEHICLE_SPECS,
-  WORLD_PLAYABLE_RADIUS,
+  VEHICLE_SPECS as BASE_VEHICLE_SPECS,
+  WORLD_PLAYABLE_RADIUS as DESIGN_PLAYABLE_RADIUS,
 } from './rules';
 import { soundEngine } from './audio';
 import { createContactShadowTexture } from './textures';
 import { createAiCarVisual, createPlayerCarVisual } from './models';
 import { ParticleSystem } from './particles';
+import { VehicleHandling } from './vehicle-handling';
+import { SCENE_LOOK, SceneFinishing, createOutdoorEnvironment, styleSceneObject } from './scene-look';
+import { updateVegetation } from './vegetation';
+import { WaterEffects } from './water-effects';
+import { DayNightCycle } from './day-night';
+import { NitroLights } from './nitro-lights';
 import { buildCityWorld } from './world';
 import type {
   AiVehicle,
@@ -42,13 +58,15 @@ import type {
 } from './types';
 
 export interface EngineCallbacks {
+  onDemolitionModeChange?:(enabled:boolean)=>void;
   onStateChange: (state: GameState) => void;
   onHudUpdate: (hud: HudSnapshot) => void;
   onFastTick?: (speedKmh: number, nitroRatio: number, minimap: MinimapData) => void;
 }
 
 export interface EngineHandle {
-  startGame: () => void;
+  setDemolitionMode:(enabled:boolean)=>void;
+  startGame: (initialKeys?: readonly string[]) => void;
   pauseGame: () => void;
   resumeGame: () => void;
   restartGame: () => void;
@@ -61,6 +79,7 @@ export interface EngineHandle {
 }
 
 const _camTarget = new THREE.Vector3();
+const _trafficPose=createTrafficPose();
 const _camDesired = new THREE.Vector3();
 const _vecA = new THREE.Vector3();
 const _vecB = new THREE.Vector3();
@@ -80,6 +99,8 @@ const _raySamplePts: [number, number, number][] = [
   [0, 0, 0],
 ];
 
+const VEHICLE_SPECS={hatch:compactCar(BASE_VEHICLE_SPECS.hatch)};
+const WORLD_PLAYABLE_RADIUS=DESIGN_PLAYABLE_RADIUS*CITY_SCALE;
 const BEST_SCORE_STORAGE_KEY = 'smash_city_best_score_v3';
 
 function detectSoftwareGl(): boolean {
@@ -113,10 +134,10 @@ export function mountCitySimulation(
   });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.02;
-  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-  renderer.shadowMap.enabled = !isSoftwareGl;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMappingExposure = 1.08;
+  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
 
   const rect = container.getBoundingClientRect();
   const initW = Math.max(320, rect.width || window.innerWidth);
@@ -128,26 +149,26 @@ export function mountCitySimulation(
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  const skyColor = new THREE.Color(0xf6d4b8);
+  const skyColor = new THREE.Color(SCENE_LOOK.haze);
   scene.background = skyColor;
-  scene.fog = new THREE.Fog(0xf7c9a8, 420, 1180);
+  scene.fog = new THREE.FogExp2(SCENE_LOOK.haze, 0.00062);
 
-  const pmremGenerator = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-  pmremGenerator.dispose();
+  const outdoorEnvironment = createOutdoorEnvironment(renderer);
+  scene.environment = outdoorEnvironment.texture;
+  scene.environmentIntensity = 0.42;
 
   const camera = new THREE.PerspectiveCamera(CAMERA_OFFSETS.chase.fov, initW / initH, 0.5, 1200);
   camera.position.set(0, 5.2, 16);
   camera.lookAt(0, 1.5, 0);
 
-  const hemiLight = new THREE.HemisphereLight(0x8ec8ff, 0xe89c68, 0.95);
+  const hemiLight = new THREE.HemisphereLight(SCENE_LOOK.sky, SCENE_LOOK.ground, 1.05);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xfff3de, 1.95);
-  sunLight.position.set(64, 92, 48);
-  sunLight.castShadow = !isSoftwareGl;
-  sunLight.shadow.mapSize.width = 2048;
-  sunLight.shadow.mapSize.height = 2048;
+  const sunLight = new THREE.DirectionalLight(SCENE_LOOK.sun, 3.0);
+  sunLight.position.set(-58, 92, 35);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.width = isSoftwareGl ? 1024 : 2048;
+  sunLight.shadow.mapSize.height = isSoftwareGl ? 1024 : 2048;
   sunLight.shadow.camera.near = 10;
   sunLight.shadow.camera.far = 260;
   const shadowSpan = 72;
@@ -155,13 +176,14 @@ export function mountCitySimulation(
   sunLight.shadow.camera.right = shadowSpan;
   sunLight.shadow.camera.top = shadowSpan;
   sunLight.shadow.camera.bottom = -shadowSpan;
-  sunLight.shadow.bias = -0.00045;
+  sunLight.shadow.camera.updateProjectionMatrix();
+  sunLight.shadow.bias = -0.00016;
   sunLight.shadow.normalBias = 0.025;
-  sunLight.shadow.radius = 3;
+  sunLight.shadow.radius = 3.5;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  const rimLight = new THREE.DirectionalLight(0x8be0ff, 0.42);
+  const rimLight = new THREE.DirectionalLight(0xb8cce7, 0.22);
   rimLight.position.set(-55, 36, -45);
   scene.add(rimLight);
 
@@ -169,10 +191,13 @@ export function mountCitySimulation(
   // 2. CANNON-ES PHYSICS WORLD & STIFF SOLID BUILDING CONTACTS
   // ============================================================
   const world = new CANNON.World();
+  useCityCollisionMatrices(world);
   world.gravity.set(0, -19, 0);
-  world.broadphase = new CANNON.SAPBroadphase(world);
+  world.broadphase = new CityBroadphase(world);
   world.allowSleep = true;
-  (world.solver as CANNON.GSSolver).iterations = 18;
+  world.doProfiling=import.meta.env.DEV;
+  (world.solver as CANNON.GSSolver).iterations = 11;
+  const simulationClock=new SimulationClock(world);
   world.defaultContactMaterial.contactEquationStiffness = 1e8;
   world.defaultContactMaterial.contactEquationRelaxation = 2;
 
@@ -191,13 +216,13 @@ export function mountCitySimulation(
   world.addContactMaterial(
     new CANNON.ContactMaterial(propMat, groundMat, {
       friction: 0.55,
-      restitution: 0.25,
+      restitution: 0.14,
     }),
   );
   world.addContactMaterial(
     new CANNON.ContactMaterial(carMat, propMat, {
       friction: 0.12,
-      restitution: 0.35,
+      restitution: 0.06,
     }),
   );
 
@@ -207,6 +232,13 @@ export function mountCitySimulation(
   const anisotropy = isSoftwareGl ? 1 : renderer.capabilities.getMaxAnisotropy();
   const shadowTex = createContactShadowTexture();
   const particles = new ParticleSystem();
+  const waterEffects = new WaterEffects();
+  const nitroLights = new NitroLights();
+  const explosionLights=new ExplosionLights();
+  scene.add(explosionLights.group);
+  let nitroVisualActive = false;
+  scene.add(nitroLights.group);
+  scene.add(waterEffects.group);
   scene.add(particles.mesh);
   scene.add(particles.skidMesh);
   scene.add(particles.fragmentGroup);
@@ -219,6 +251,13 @@ export function mountCitySimulation(
     anisotropy,
     shadowTex,
   });
+  const trafficRoutes=worldData.trafficLoops.map(loop=>new TrafficRoute(loop));
+
+  styleSceneObject(scene);
+  const sceneryLod=new SceneryLod(scene);
+  const dayNight = new DayNightCycle(renderer, scene, sunLight, hemiLight, rimLight, worldData.skyDome, worldData.shaderUniforms, worldData.props, isSoftwareGl);
+  const finishing = new SceneFinishing(renderer, scene, camera, isSoftwareGl);
+  for (const source of worldData.fountainSources ?? []) waterEffects.emit(source.id, source.x, source.y, source.z, Infinity, true);
 
   const occludeMeshesOnly: THREE.Mesh[] = worldData.occludableMeshes.map((e) => e.mesh);
 
@@ -257,12 +296,9 @@ export function mountCitySimulation(
   let wallBumpCooldown = 0;
   let skidCooldown = 0;
   let nextAiId = 1;
-  let titlePanAngle = 0.65;
-  let camYaw = Math.PI; // Car spawns facing -Z (North down Central Ave)
+  const cameraFollow=new CameraFollow();
   let camCeilingHeight = CAMERA_OFFSETS[cameraPreset].height;
   let camCeilingDist = CAMERA_OFFSETS[cameraPreset].dist;
-  let camAnchorY = 1.4;
-  let camSmoothSpeed = 0;
   let camPullFraction = 1.0;
   let toyOrAiImpactThisFrame = false;
   let stuckFlippedTimer = 0;
@@ -271,7 +307,30 @@ export function mountCitySimulation(
   let playerVisual = createPlayerCarVisual(VEHICLE_SPECS[currentVehicleId], shadowTex);
   let chassisBody!: CANNON.Body;
   let vehicle!: CANNON.RaycastVehicle;
+  let driftAmount = 0;
+  let handlingController: VehicleHandling | undefined;
+  let jumpController: VehicleJump | undefined;
   const aiVehicles: AiVehicle[] = [];
+
+  const recordSkidTrails = () => {
+    const velocity = chassisBody.velocity;
+    const lateralSpeed = handlingController?.lateralSpeed ?? 0;
+    const speedKmh = Math.hypot(velocity.x, velocity.z) * 3.6;
+    const slipping = Math.abs(lateralSpeed) > 1.6 || vehicle.wheelInfos[2].brake > 12;
+    if (gameState !== 'playing' || speedKmh < 15 || !slipping) {
+      particles.endSkidTrails();
+      return;
+    }
+    for (const wheel of [0, 1] as const) {
+      const info = vehicle.wheelInfos[wheel + 2];
+      const hit = info.raycastResult;
+      if (hit.body && info.suspensionForce > 0 && hit.hitNormalWorld.y > 0.4) {
+        particles.addSkidPoint(wheel, hit.hitPointWorld, hit.hitNormalWorld, VEHICLE_SPECS[currentVehicleId].wheelWidth * 0.82);
+      } else {
+        particles.endSkidTrails(wheel);
+      }
+    }
+  };
 
   const spawnPlayerVehicle = (vehicleId: VehicleId, keepPosition = false) => {
     let savedPos: [number, number, number] | null = null;
@@ -281,7 +340,10 @@ export function mountCitySimulation(
       savedQuat = [chassisBody.quaternion.x, chassisBody.quaternion.y, chassisBody.quaternion.z, chassisBody.quaternion.w];
     }
 
-    if (vehicle) vehicle.removeFromWorld(world);
+    if (vehicle) {
+      world.removeEventListener('preStep', recordSkidTrails);
+      handlingController?.dispose();
+    }
     if (chassisBody) world.removeBody(chassisBody);
     if (playerVisual) {
       scene.remove(playerVisual.group);
@@ -289,10 +351,16 @@ export function mountCitySimulation(
     }
 
     currentVehicleId = vehicleId;
+    particles.endSkidTrails();
+    driftAmount = 0;
+    handlingController?.reset();
+    jumpController?.reset();
     stuckFlippedTimer = 0;
     recoveringFlipTimer = 0;
     const spec = VEHICLE_SPECS[vehicleId];
     playerVisual = createPlayerCarVisual(spec, shadowTex);
+    styleSceneObject(playerVisual.group);
+    for (const wheel of playerVisual.wheels) styleSceneObject(wheel);
     scene.add(playerVisual.group);
     for (const w of playerVisual.wheels) scene.add(w);
 
@@ -305,19 +373,14 @@ export function mountCitySimulation(
       collisionFilterGroup: COLLISION_GROUPS.CAR,
       collisionFilterMask: -1,
     });
-    chassisBody.addShape(new CANNON.Box(new CANNON.Vec3(cw / 2, ch / 2, cl / 2)), new CANNON.Vec3(0, 0.06, 0));
-    chassisBody.addShape(
-      new CANNON.Box(new CANNON.Vec3(cw * 0.46, 0.18, cl * 0.42)),
-      new CANNON.Vec3(0, -0.15, 0),
-    );
+    addPlayerCollisionShapes(chassisBody,spec);
 
     if (savedPos && savedQuat) {
       chassisBody.position.set(savedPos[0], savedPos[1], savedPos[2]);
       chassisBody.quaternion.set(savedQuat[0], savedQuat[1], savedQuat[2], savedQuat[3]);
     } else {
-      chassisBody.position.set(0, 0.95, 8);
+      chassisBody.position.set(0, spec.wheelRadius+spec.suspensionRestLength+.1, 8*CITY_SCALE);
       chassisBody.quaternion.setFromEuler(0, Math.PI, 0);
-      camYaw = Math.PI;
     }
     chassisBody.previousPosition.copy(chassisBody.position);
     chassisBody.interpolatedPosition.copy(chassisBody.position);
@@ -364,7 +427,9 @@ export function mountCitySimulation(
       vehicle.addWheel(wheelOptions);
     }
 
-    vehicle.addToWorld(world);
+    handlingController = new VehicleHandling(world, vehicle, spec);
+    jumpController = new VehicleJump(chassisBody);
+    world.addEventListener('preStep', recordSkidTrails);
 
     chassisBody.addEventListener('collide', (ev: { body: CANNON.Body; contact: CANNON.ContactEquation }) => {
       if (gameState !== 'playing') return;
@@ -374,10 +439,9 @@ export function mountCitySimulation(
       const prop = bodyIdToProp.get(other.id);
       if (prop && !prop.smashed) {
         if (prop.isPhysicsToy) toyOrAiImpactThisFrame = true;
-        const carSpd = Math.hypot(chassisBody.velocity.x, chassisBody.velocity.z);
-        const impactKmh = Math.max(relVel, carSpd) * 3.6;
+        const impactKmh = relVel * 3.6;
         if (impactKmh >= getPropSmashMinSpeedKmh(prop.kind)) {
-          handlePropSmash(prop, Math.max(relVel, carSpd));
+          handlePropSmash(prop, relVel);
           return;
         }
       }
@@ -386,9 +450,7 @@ export function mountCitySimulation(
       if (aiCar) {
         toyOrAiImpactThisFrame = true;
         if (relVel > 4.5) {
-          const specCur = VEHICLE_SPECS[currentVehicleId];
-          const carSpd = Math.hypot(chassisBody.velocity.x, chassisBody.velocity.z);
-          const launchPower = Math.max(relVel, carSpd) * (specCur.mass / 720);
+          const launchPower = relVel;
 
           trauma = Math.min(1, trauma + Math.min(0.6, launchPower * 0.025));
           soundEngine.playSmash(Math.min(1.6, launchPower * 0.08));
@@ -407,6 +469,8 @@ export function mountCitySimulation(
   };
 
   const PROP_LABELS: Record<string, string> = {
+    fuelPump:'주유기 폭발!',
+    explosiveCrate:'폭발물 상자 폭파!',
     hydrant: '소화전 폭발!',
     barrel: '드럼통 폭파!',
     lamp: '가로등 절단!',
@@ -437,10 +501,11 @@ export function mountCitySimulation(
     brickWall: '벽돌 벽 돌파!',
     gasCanopy: '주유소 캐노피 폭파!',
     containerStack: '컨테이너 붕괴!',
+    rock:'바위 격파!',
   };
 
   const handlePropSmash = (prop: DestructibleProp, impactSpeed: number) => {
-    if (prop.smashed) return;
+    if (prop.smashed||prop.indestructible) return;
     const spec = VEHICLE_SPECS[currentVehicleId];
     const px = prop.body.position.x;
     const py = prop.body.position.y;
@@ -453,32 +518,31 @@ export function mountCitySimulation(
 
     // Bruno-Simon live rigid-body toy physics: cones, crates, bowling pins/balls, carts & bollards
     // physically scatter, roll, and knock into each other instead of instantly vanishing!
-    if (prop.isPhysicsToy) {
+    if (prop.isPhysicsToy&&!(['crate','bench','trashCan','cart'].includes(prop.kind)&&impactSpeed>8)) {
       if (prop.smashCooldown > 0) return;
       prop.smashCooldown = 0.9;
       prop.scatterTimer = 9.0;
       prop.body.wakeUp();
 
-      const push = prop.kind === 'bowlingBall'
-        ? Math.min(34, 14 + impactSpeed * 1.15)
-        : Math.min(26, 8 + impactSpeed * 0.95);
-      const upVel = prop.kind === 'bowlingBall'
-        ? 1.8
-        : 3.5 + Math.min(5.5, impactSpeed * 0.25);
-
+      const mass=prop.impactMass??propImpactMass(prop.kind,prop.halfExtents);
+      const closing=Math.max(0,chassisBody.velocity.x*ndx+chassisBody.velocity.z*ndz-prop.body.velocity.x*ndx-prop.body.velocity.z*ndz);
+      const motion=impactMotion(Math.min(impactSpeed,closing),mass);
+      const oldAlong=Math.max(0,prop.body.velocity.x*ndx+prop.body.velocity.z*ndz);
       prop.body.velocity.set(
-        ndx * push + chassisBody.velocity.x * 0.35,
-        upVel,
-        ndz * push + chassisBody.velocity.z * 0.35,
+        prop.body.velocity.x+ndx*Math.max(0,motion.horizontal-oldAlong),
+        prop.kind==='bowlingBall'?Math.min(.15,prop.body.velocity.y):Math.max(prop.body.velocity.y,motion.upward),
+        prop.body.velocity.z+ndz*Math.max(0,motion.horizontal-oldAlong),
       );
       prop.body.angularVelocity.set(
-        (Math.random() - 0.5) * 12,
-        (Math.random() - 0.5) * 10,
-        (Math.random() - 0.5) * 12,
+        (Math.random() - 0.5) * motion.spin,
+        (Math.random() - 0.5) * motion.spin,
+        (Math.random() - 0.5) * motion.spin,
       );
+      if(prop.kind==='bowlingBall')prop.body.angularVelocity.set(prop.body.velocity.z/prop.halfExtents[1],0,-prop.body.velocity.x/prop.halfExtents[1]);
 
-      chassisBody.velocity.x *= 0.985;
-      chassisBody.velocity.z *= 0.985;
+      const retention=impactVehicleRetention(impactSpeed,mass);
+      chassisBody.velocity.x *= retention;
+      chassisBody.velocity.z *= retention;
 
       propsSmashed += 1;
       const res = applySmashScore({
@@ -504,7 +568,7 @@ export function mountCitySimulation(
       soundEngine.playSmash(Math.min(1.2, impactSpeed * 0.08));
       trauma = Math.min(1, trauma + 0.08);
       const burstCol = prop.kind === 'cone' ? 0xf97316 : prop.kind === 'crate' ? 0xd97706 : prop.kind === 'bowlingBall' ? 0x38bdf8 : 0xfefce8;
-      particles.spawnBurst(px, py + 0.4, pz, 7, burstCol, { speed: 5, upward: 4.5, scale: 0.78 });
+      particles.spawnBurst(px, py + 0.4, pz, 5, burstCol, { speed: motion.horizontal*.3, upward: motion.upward, scale: 0.5 });
       return;
     }
 
@@ -516,11 +580,13 @@ export function mountCitySimulation(
     prop.body.collisionResponse = false;
     prop.body.collisionFilterMask = 0;
     prop.body.sleep();
+    for(const box of prop.occlusionBoxes??[])box.disabled=true;
 
     const q = prop.mesh.quaternion;
-    particles.spawnFracturePieces(px, py, pz, q, prop.parts, ndx, ndz, impactSpeed);
+    const mass=prop.impactMass??propImpactMass(prop.kind,prop.halfExtents);
+    particles.spawnFracturePieces(px, py, pz, q, prop.parts, ndx, ndz, impactSpeed,{mass});
 
-    const slowdown = prop.isLargeStructure ? 0.85 : prop.isTree ? 0.92 : 0.97;
+    const slowdown = impactVehicleRetention(impactSpeed,mass);
     chassisBody.velocity.x *= slowdown;
     chassisBody.velocity.z *= slowdown;
 
@@ -550,6 +616,7 @@ export function mountCitySimulation(
       soundEngine.playHydrantBurst();
       particles.spawnBurst(px, py + 0.6, pz, 22, 0x38bdf8, { speed: 5, upward: 13, scale: 1.25, life: 0.78 });
     } else if (prop.isExplosive) {
+      explosionSystem.emit(prop);
       soundEngine.playHeavyCollapse();
       hitstopTimer = 0.048;
       trauma = Math.min(1, trauma + 0.52);
@@ -575,10 +642,25 @@ export function mountCitySimulation(
     }
   };
 
+  const explosionSystem=new ExplosionSystem(()=>chassisBody,worldData.props,aiVehicles,handlePropSmash,origin=>explosionLights.emit(origin));
+  const demolition=new BuildingDemolition(world,worldData.demolitionBuildings,(building,speed)=>{
+    const b=building.bounds,cx=(b.minX+b.maxX)/2,cy=(b.minY+b.maxY)/2,cz=(b.minZ+b.maxZ)/2;
+    const length=Math.max(.01,Math.hypot(chassisBody.velocity.x,chassisBody.velocity.z));
+    const mass=buildingImpactMass(b.maxX-b.minX,b.maxY-b.minY,b.maxZ-b.minZ);
+    particles.spawnFracturePieces(cx,cy,cz,new THREE.Quaternion(),buildingFragments(building),chassisBody.velocity.x/length,chassisBody.velocity.z/length,speed,{mass,structure:true});
+    particles.spawnBurst(chassisBody.position.x,chassisBody.position.y+.6,chassisBody.position.z,24,0xc8baa3,{speed:8,upward:6,scale:1.2,life:.65});
+    const result=applySmashScore({basePoints:1200,currentScore:score,currentCombo:combo,vehicleMultiplier:VEHICLE_SPECS[currentVehicleId].smashMultiplier});
+    score=result.nextScore;combo=result.nextCombo;comboTimer=result.comboTimer;bestScore=Math.max(bestScore,score);propsSmashed++;
+    lastSmashLabel=`건물 붕괴! +${result.awarded}`;lastSmashLabelTimer=2;trauma=Math.min(1,trauma+.4);hitstopTimer=.035;
+    const retention=impactVehicleRetention(speed,mass);
+    soundEngine.playSmash(1.3);chassisBody.velocity.x*=retention;chassisBody.velocity.z*=retention;
+    if(import.meta.env.DEV)document.body.dataset.lastDemolition=building.id;
+  });
+
   const launchAiCar = (ai: AiVehicle, power: number) => {
     ai.launchedTimer = 3.2;
     ai.body.type = CANNON.Body.DYNAMIC;
-    ai.body.mass = 680;
+    ai.body.mass = trafficImpactMass(ai.kind);
     ai.body.updateMassProperties();
     ai.body.collisionResponse = true;
     ai.body.collisionFilterMask =
@@ -588,9 +670,9 @@ export function mountCitySimulation(
     const dx = ai.body.position.x - chassisBody.position.x;
     const dz = ai.body.position.z - chassisBody.position.z;
     const len = Math.hypot(dx, dz) || 1;
-    const push = Math.min(28, 12 + power * 0.8);
-    ai.body.velocity.set((dx / len) * push, 7.5 + Math.random() * 4, (dz / len) * push);
-    ai.body.angularVelocity.set((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+    const motion=impactMotion(power,ai.body.mass);
+    ai.body.velocity.set(ai.body.velocity.x*.65+(dx/len)*motion.horizontal,motion.upward,ai.body.velocity.z*.65+(dz/len)*motion.horizontal);
+    ai.body.angularVelocity.set((Math.random()-.5)*motion.spin,(Math.random()-.5)*motion.spin,(Math.random()-.5)*motion.spin);
 
     const res = applySmashScore({
       basePoints: 160,
@@ -605,13 +687,13 @@ export function mountCitySimulation(
     lastSmashLabel = `차량 추돌! +${res.awarded}`;
     lastSmashLabelTimer = 1.8;
 
-    hitstopTimer = 0.042;
-    trauma = Math.min(1, trauma + 0.55);
-    soundEngine.playExplosion();
-    particles.spawnBurst(ai.body.position.x, ai.body.position.y + 0.9, ai.body.position.z, 22, 0xf97316, {
-      speed: 11,
-      upward: 10,
-      scale: 1.4,
+    if(power>14)hitstopTimer = 0.025;
+    trauma = Math.min(1, trauma + Math.min(.4,power*.012));
+    soundEngine.playSmash(Math.min(1.2,power*.05));
+    particles.spawnBurst(ai.body.position.x, ai.body.position.y + 0.3, ai.body.position.z, 7, 0xc9baa0, {
+      speed: motion.horizontal*.4,
+      upward: motion.upward,
+      scale: .6,
     });
   };
 
@@ -624,22 +706,21 @@ export function mountCitySimulation(
       : COLLISION_GROUPS.GROUND | COLLISION_GROUPS.PROP | COLLISION_GROUPS.TOY;
 
   const trafficSurfaceY = (x: number, z: number) =>
-    Math.abs(x) < 12 && z >= 122 && z <= 275 ? bridgeDeckHeightAt(z) : groundHeightAt(x, z);
+    Math.abs(x) < 12*CITY_SCALE && z >= 122*CITY_SCALE && z <= 275*CITY_SCALE ? bridgeDeckHeightAt(z) : groundHeightAt(x, z);
 
   const spawnAiVehicle = (loopIdx: number, waypointIdx: number) => {
-    const loops = worldData.trafficLoops;
-    const safeLoopIdx = ((loopIdx % loops.length) + loops.length) % loops.length;
-    const loop = loops[safeLoopIdx];
-    const safeWp = ((waypointIdx % loop.length) + loop.length) % loop.length;
-    const nextWp = (safeWp + 1) % loop.length;
-    const [x0, z0] = loop[safeWp];
-    const [x1, z1] = loop[nextWp];
-    const x = x0 + (x1 - x0) * 0.35;
-    const z = z0 + (z1 - z0) * 0.35;
-    const rotY = Math.atan2(x1 - x0, z1 - z0);
+    const safeLoopIdx=((loopIdx%trafficRoutes.length)+trafficRoutes.length)%trafficRoutes.length,route=trafficRoutes[safeLoopIdx];
+    const start=route.distanceAtWaypoint(waypointIdx),end=route.distanceAtWaypoint(waypointIdx+1);
+    const distance=(start+((end-start+route.length)%route.length)*.35)%route.length,cruise=8.5+((nextAiId+1)%4)*.7;
+    const initialSpeed=route.speedLimit(distance,cruise,_trafficPose);route.sample(distance,_trafficPose);
+    const x=_trafficPose.x,z=_trafficPose.z,rotY=_trafficPose.yaw;
 
     const colors = [0xfacc15, 0x38bdf8, 0xf43f5e, 0xa855f7, 0x10b981, 0xf97316, 0xf472b6, 0x2dd4bf];
-    const visual = createAiCarVisual('civilian', shadowTex, colors[nextAiId % colors.length]);
+    const kind=TRAFFIC_TYPES[(nextAiId-1)%TRAFFIC_TYPES.length],trafficSpec=TRAFFIC_SPECS[kind];
+    const visual = createAiCarVisual(kind, shadowTex, colors[nextAiId % colors.length]);
+    visual.group.scale.setScalar(TRAFFIC_SCALE);
+    styleSceneObject(visual.group);
+    for (const wheel of visual.wheels) styleSceneObject(wheel);
     scene.add(visual.group);
 
     // Kinematic cruising eliminates ground-mesh collision jitter completely; switches to Dynamic upon player crash!
@@ -652,9 +733,10 @@ export function mountCitySimulation(
       collisionResponse: false,
       collisionFilterGroup: COLLISION_GROUPS.AI,
       collisionFilterMask: COLLISION_GROUPS.CAR | COLLISION_GROUPS.TOY,
-      shape: new CANNON.Box(new CANNON.Vec3(0.92, 0.52, 1.9)),
+
     });
-    const y = trafficSurfaceY(x, z) + 0.52;
+    body.addShape(new CANNON.Box(new CANNON.Vec3(trafficSpec.w*.5*TRAFFIC_SCALE,trafficSpec.height*.5*TRAFFIC_SCALE,trafficSpec.l*.5*TRAFFIC_SCALE)),new CANNON.Vec3(0,(trafficSpec.height*.5-trafficSpec.ride)*TRAFFIC_SCALE,0));
+    const y = trafficSurfaceY(x, z) + trafficSpec.ride*TRAFFIC_SCALE;
     body.position.set(x, y, z);
     body.quaternion.setFromEuler(0, rotY, 0);
     body.previousPosition.copy(body.position);
@@ -669,16 +751,13 @@ export function mountCitySimulation(
 
     const ai: AiVehicle = {
       id: nextAiId++,
-      kind: 'civilian',
+      kind,rideHeight:trafficSpec.ride*TRAFFIC_SCALE,halfWidth:trafficSpec.w*.5*TRAFFIC_SCALE,halfLength:trafficSpec.l*.5*TRAFFIC_SCALE,
       mesh: visual.group,
       wheels: visual.wheels,
       body,
-      speed: 8.5 + (nextAiId % 4) * 0.7,
+      speed: cruise,
       loopIdx: safeLoopIdx,
-      waypointIdx: nextWp,
-      stuckTimer: 0,
-      lastX: x,
-      lastZ: z,
+      motion:{distance,speed:initialSpeed,steering:0},
       launchedTimer: 0,
     };
     aiVehicles.push(ai);
@@ -687,6 +766,10 @@ export function mountCitySimulation(
   };
 
   const resetAllWorldEntities = () => {
+    demolition.reset();particles.clearFracturePieces();callbacks.onDemolitionModeChange?.(false);
+    if(import.meta.env.DEV){document.body.dataset.demolitionMode='false';delete document.body.dataset.lastDemolition;}
+    explosionSystem.clear();
+    explosionLights.clear();
     for (const ai of aiVehicles) {
       scene.remove(ai.mesh);
       world.removeBody(ai.body);
@@ -709,8 +792,10 @@ export function mountCitySimulation(
       p.body.angularVelocity.setZero();
       p.body.updateAABB();
       p.body.sleep();
+      for(const box of p.occlusionBoxes??[])box.disabled=false;
     }
 
+    for(const item of worldData.physicsDecorations){item.body.position.set(...item.spawnPos);item.body.quaternion.set(...item.spawnQuat);item.body.velocity.setZero();item.body.angularVelocity.setZero();item.body.wakeUp();}
     for (const pk of worldData.pickups) {
       pk.active = true;
       pk.respawnTimer = 0;
@@ -742,7 +827,7 @@ export function mountCitySimulation(
   const keysPressed = new Set<string>();
   const onKeyDown = (e: KeyboardEvent) => {
     const code = e.code;
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
+    if ((e.ctrlKey&&gameState==='playing')||['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'ControlLeft', 'ControlRight'].includes(code)) {
       e.preventDefault();
     }
     keysPressed.add(code);
@@ -757,6 +842,10 @@ export function mountCitySimulation(
         cycleCamera();
       } else if (code === 'KeyR') {
         flipCar();
+      } else if (code === 'Space') {
+        jumpController?.request();
+      } else if (code === 'KeyT') {
+        dayNight.advance();
       }
     } else if (gameState === 'paused') {
       if (code === 'Escape' || code === 'KeyP') {
@@ -785,6 +874,7 @@ export function mountCitySimulation(
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
+    finishing.resize(w, h);
   };
   const resizeObserver = new ResizeObserver(handleResize);
   resizeObserver.observe(container);
@@ -794,33 +884,27 @@ export function mountCitySimulation(
   // ============================================================
   const updateVehicleControls = (dt: number) => {
     const spec = VEHICLE_SPECS[currentVehicleId];
-    const forward = keysPressed.has('KeyW') || keysPressed.has('ArrowUp');
-    const backward = keysPressed.has('KeyS') || keysPressed.has('ArrowDown');
-    const left = keysPressed.has('KeyA') || keysPressed.has('ArrowLeft');
-    const right = keysPressed.has('KeyD') || keysPressed.has('ArrowRight');
-    const drifting = keysPressed.has('Space');
-    const boostHeld = keysPressed.has('ShiftLeft') || keysPressed.has('ShiftRight');
+    const forward = keysPressed.has('ArrowUp');
+    const backward = keysPressed.has('ArrowDown');
+    const left = keysPressed.has('ArrowLeft');
+    const right = keysPressed.has('ArrowRight');
+    const brakeHeld = keysPressed.has('ShiftLeft') || keysPressed.has('ShiftRight');
+    const boostHeld = keysPressed.has('ControlLeft') || keysPressed.has('ControlRight');
 
-    if (forward || backward || left || right || boostHeld) {
+    if (forward || backward || left || right || brakeHeld || boostHeld) {
       chassisBody.wakeUp();
     }
 
-    const forwardVec = _vecA.set(0, 0, 1).applyQuaternion(playerVisual.group.quaternion);
-    const upVec = _vecB.set(0, 1, 0).applyQuaternion(playerVisual.group.quaternion);
-    const rightVec = _vecRight.set(1, 0, 0).applyQuaternion(playerVisual.group.quaternion);
+    const forwardVec = _vecA.set(0, 0, 1).applyQuaternion(chassisBody.quaternion);
+    const upVec = _vecB.set(0, 1, 0).applyQuaternion(chassisBody.quaternion);
+    const rightVec = _vecRight.set(1, 0, 0).applyQuaternion(chassisBody.quaternion);
     const vel = chassisBody.velocity;
     const forwardSpeed = vel.x * forwardVec.x + vel.z * forwardVec.z;
-    const speedKmh = Math.abs(forwardSpeed) * 3.6;
+    const speedKmh = Math.hypot(vel.x, vel.z) * 3.6;
 
-    // Responsive steering curve at both low and high speeds
-    const speedSteerScale = Math.max(0.76, 1.0 - speedKmh / 520);
-    const targetSteer =
-      (left ? 1 : 0) * spec.maxSteerVal * speedSteerScale -
-      (right ? 1 : 0) * spec.maxSteerVal * speedSteerScale;
-    const currentSteer = vehicle.wheelInfos[0].steering;
-    const nextSteer = THREE.MathUtils.damp(currentSteer, targetSteer, 24, dt);
-    vehicle.setSteeringValue(nextSteer, 0);
-    vehicle.setSteeringValue(nextSteer, 1);
+    const grounded = handlingController?.grounded ?? false;
+    driftAmount = handlingController?.slideAmount ?? 0;
+    jumpController?.update(dt,grounded,upVec.y);
 
     let engineForce = 0;
     let brakeForce = 0;
@@ -840,87 +924,34 @@ export function mountCitySimulation(
       brakeForce = 1.6;
     }
 
+    const speedLimit=spec.maxSpeedKmh*1.22;
+    if(speedKmh>speedLimit){const limit=speedLimit/speedKmh;vel.x*=limit;vel.z*=limit;}
     let boosting = false;
-    if (boostHeld && nitro > 2 && forward) {
+    if (boostHeld && nitro > 2 && forward && speedKmh<spec.maxSpeedKmh*1.22 && !brakeHeld && (handlingController?.driveTraction ?? 1) > 0.65) {
       boosting = true;
       nitro = Math.max(0, nitro - 30 * dt);
-      engineForce *= 1.48;
-      _cannonVec.set(forwardVec.x * 19 * spec.mass * dt, 0, forwardVec.z * 19 * spec.mass * dt);
+      engineForce *= 1.36;
+      _cannonVec.set(forwardVec.x * 15 * spec.mass * dt, 0, forwardVec.z * 15 * spec.mass * dt);
       chassisBody.applyImpulse(_cannonVec);
-      if (Math.random() < 0.7) {
-        particles.spawnBurst(
-          chassisBody.position.x - forwardVec.x * 2.0,
-          chassisBody.position.y + 0.1,
-          chassisBody.position.z - forwardVec.z * 2.0,
-          2,
-          0x38bdf8,
-          { speed: 3.5, upward: 1.5, scale: 0.78, life: 0.28, gravity: 1 },
-        );
-      }
+
     } else {
       nitro = Math.min(spec.nitroCapacity, nitro + 14 * dt);
     }
 
-    vehicle.applyEngineForce(-engineForce * 0.6, 0);
-    vehicle.applyEngineForce(-engineForce * 0.6, 1);
-    vehicle.applyEngineForce(-engineForce * 0.94, 2);
-    vehicle.applyEngineForce(-engineForce * 0.94, 3);
-
-    const isActuallyDrifting = drifting && speedKmh > 16;
-    vehicle.wheelInfos[0].frictionSlip = 6.2;
-    vehicle.wheelInfos[1].frictionSlip = 6.2;
-    vehicle.wheelInfos[2].frictionSlip = isActuallyDrifting ? 1.15 : 5.8;
-    vehicle.wheelInfos[3].frictionSlip = isActuallyDrifting ? 1.15 : 5.8;
-
-    // Gentle high-speed steering yaw-assist when planted on wheels (without over-rotation)
-    const grounded = vehicle.wheelInfos.some((w) => w.isInContact);
-    if (grounded && left !== right && speedKmh > 18 && upVec.y > 0.7) {
-      const steerSign = (left ? 1 : -1) * (forwardSpeed >= -0.5 ? 1 : -1);
-      const yawBoost = Math.min(0.65, (speedKmh / 140) * 0.65) * (isActuallyDrifting ? 1.35 : 1.0);
-      chassisBody.angularVelocity.y += steerSign * yawBoost * dt * 4.0;
-    }
-
-    // Active lateral grip damping eliminates high-speed sideways sliding while preserving intentional drift
-    if (grounded && speedKmh > 10 && upVec.y > 0.72) {
-      const gripped = computeLateralGripVelocity(
-        vel.x,
-        vel.z,
-        rightVec.x,
-        rightVec.z,
-        dt,
-        isActuallyDrifting,
-      );
-      chassisBody.velocity.x = gripped.vx;
-      chassisBody.velocity.z = gripped.vz;
-      if (left === right && !isActuallyDrifting) {
-        chassisBody.angularVelocity.y *= Math.exp(-5.0 * dt);
-      }
-    }
-
-    vehicle.setBrake(brakeForce, 0);
-    vehicle.setBrake(brakeForce, 1);
-    vehicle.setBrake(isActuallyDrifting ? spec.maxBrakeForce * 0.4 : brakeForce, 2);
-    vehicle.setBrake(isActuallyDrifting ? spec.maxBrakeForce * 0.4 : brakeForce, 3);
-
+    handlingController?.setControls({ steering: (left ? 1 : 0) - (right ? 1 : 0), handbrake: brakeHeld, engineForce, brakeForce });
+    const isActuallyDrifting = grounded && driftAmount > 0.15 && Math.abs(handlingController?.lateralSpeed ?? 0) > 1;
     if (isActuallyDrifting) {
       skidCooldown -= dt;
       driftSoundCooldown -= dt;
-      const yaw = Math.atan2(forwardVec.x, forwardVec.z);
       if (skidCooldown <= 0) {
         skidCooldown = 0.05;
-        const w2 = vehicle.wheelInfos[2].worldTransform.position;
-        const w3 = vehicle.wheelInfos[3].worldTransform.position;
-        const gy2 = groundHeightAt(w2.x, w2.z);
-        const gy3 = groundHeightAt(w3.x, w3.z);
-        if (w2.y < gy2 + 0.65) particles.spawnSkid(w2.x, gy2 + 0.04, w2.z, yaw);
-        if (w3.y < gy3 + 0.65) particles.spawnSkid(w3.x, gy3 + 0.04, w3.z, yaw);
-        particles.spawnBurst((w2.x + w3.x) * 0.5, gy2 + 0.25, (w2.z + w3.z) * 0.5, 2, 0xe2e8f0, {
-          speed: 2.2,
-          upward: 2.0,
-          scale: 0.78,
-          life: 0.38,
-          gravity: -1,
-        });
+        const contacts = vehicle.wheelInfos.slice(2).filter(w => w.raycastResult.body && w.suspensionForce > 0);
+        if (contacts.length) {
+          const p = contacts[0].raycastResult.hitPointWorld;
+          particles.spawnBurst(p.x, p.y + 0.2, p.z, 2, 0xe2e8f0, {
+            speed: 2.2, upward: 2.0, scale: 0.78, life: 0.38, gravity: -1,
+          });
+        }
       }
       if (driftSoundCooldown <= 0) {
         driftSoundCooldown = 0.1;
@@ -942,16 +973,6 @@ export function mountCitySimulation(
     if (pz > WORLD_PLAYABLE_RADIUS) {
       chassisBody.velocity.z -= 26 * dt;
       chassisBody.position.z = Math.min(WORLD_PLAYABLE_RADIUS + 2, pz);
-    }
-    if (pz > 129.5 && pz < 264 && Math.abs(px) > 15) {
-      // Waterfront guardrail keeping car out of deep ocean channel off the boardwalk / island coast
-      if (pz < 195) {
-        chassisBody.velocity.z -= 30 * dt;
-        chassisBody.position.z = Math.min(129.5, pz);
-      } else {
-        chassisBody.velocity.z += 30 * dt;
-        chassisBody.position.z = Math.max(264, pz);
-      }
     }
 
     const av = chassisBody.angularVelocity;
@@ -1013,6 +1034,7 @@ export function mountCitySimulation(
       }
     }
 
+    nitroVisualActive = boosting;
     return { speedKmh, boosting, drifting: isActuallyDrifting };
   };
 
@@ -1061,7 +1083,7 @@ export function mountCitySimulation(
     }
   };
 
-  // Sync car & wheels from Cannon's sub-step interpolated transform so high-speed driving has ZERO jitter!
+  // The car and follow camera share the same interpolated physics pose.
   const syncCarVisuals = () => {
     const ip = chassisBody.interpolatedPosition;
     const iq = chassisBody.interpolatedQuaternion;
@@ -1097,6 +1119,7 @@ export function mountCitySimulation(
     let insideName: string | null = null;
     for (let i = 0; i < worldData.occluders.length; i++) {
       const occ = worldData.occluders[i];
+      if(occ.bounds.disabled)continue;
       if (occ.interiorBounds && isPointInsideBox(px, py + 0.6, pz, occ.interiorBounds)) {
         insideName = occ.name;
         break;
@@ -1131,23 +1154,13 @@ export function mountCitySimulation(
       _raycaster.far = dist - 0.35;
       const hits = _raycaster.intersectObjects(occludeMeshesOnly, false);
       for (let h = 0; h < hits.length; h++) {
-        _occludeHitSet.add(hits[h].object);
+        if(isObjectVisible(hits[h].object))_occludeHitSet.add(hits[h].object);
       }
     }
 
     for (let i = 0; i < worldData.occludableMeshes.length; i++) {
       const entry = worldData.occludableMeshes[i];
-      const skip = shouldSkipDeckOcclusion(entry.bounds.maxY, entry.isDeck, py);
-      entry.targetOpacity = !skip && _occludeHitSet.has(entry.mesh) ? 0.44 : 1.0;
-
-      const prev = entry.currentOpacity;
-      entry.currentOpacity = THREE.MathUtils.damp(entry.currentOpacity, entry.targetOpacity, 16, dt);
-      if (Math.abs(entry.currentOpacity - prev) > 0.002) {
-        const isTransparent = entry.currentOpacity < 0.98;
-        entry.material.transparent = isTransparent;
-        entry.material.opacity = entry.currentOpacity;
-        entry.material.depthWrite = !isTransparent;
-      }
+      updateOccluderOpacity(entry,_occludeHitSet.has(entry.mesh),py,dt);
     }
 
     return insideName;
@@ -1209,21 +1222,16 @@ export function mountCitySimulation(
     const carSpd = Math.hypot(chassisBody.velocity.x, chassisBody.velocity.z);
     const spec = VEHICLE_SPECS[currentVehicleId];
     const hitRadiusBonus = spec.chassisSize[0] * 0.55;
+    const c=Math.abs(Math.cos(playerVisual.group.rotation.y)),s=Math.abs(Math.sin(playerVisual.group.rotation.y));
+    const halfX=c*spec.chassisSize[0]*.55+s*spec.chassisSize[2]*.5,halfZ=s*spec.chassisSize[0]*.55+c*spec.chassisSize[2]*.5;
+    const carBounds={minX:px-halfX,maxX:px+halfX,minY:py-.35,maxY:py+spec.chassisSize[1]*1.6,minZ:pz-halfZ,maxZ:pz+halfZ};
 
     for (const p of worldData.props) {
       if (p.smashCooldown > 0) p.smashCooldown -= dt;
 
       if (p.hydrantSprayTimer > 0) {
         p.hydrantSprayTimer -= dt;
-        if (Math.random() < 0.6) {
-          particles.spawnBurst(p.spawnPos[0], groundHeightAt(p.spawnPos[0], p.spawnPos[2]) + 0.9, p.spawnPos[2], 2, 0x7dd3fc, {
-            speed: 1.8,
-            upward: 12,
-            scale: 0.78,
-            life: 0.55,
-            gravity: 14,
-          });
-        }
+        waterEffects.emit('hydrant-'+p.id, p.spawnPos[0], groundHeightAt(p.spawnPos[0],p.spawnPos[2])+0.22, p.spawnPos[2]);
       }
 
       if (p.smashed) {
@@ -1240,6 +1248,7 @@ export function mountCitySimulation(
             p.body.velocity.setZero();
             p.body.angularVelocity.setZero();
             p.body.sleep();
+            for(const box of p.occlusionBoxes??[])box.disabled=false;
           } else {
             p.respawnTimer = 4;
           }
@@ -1280,6 +1289,8 @@ export function mountCitySimulation(
         soundEngine.playSmash(0.85);
       }
 
+      const fixtureContact=p.hitBoxes?findFixtureContact(carBounds,p.hitBoxes):null;
+      if(p.hitBoxes&&!fixtureContact)continue;
       const propDx = px - p.body.position.x;
       const propDz = pz - p.body.position.z;
       const propDy = Math.abs(py - p.body.position.y);
@@ -1291,13 +1302,21 @@ export function mountCitySimulation(
       const hz = sinR * p.halfExtents[0] + cosR * p.halfExtents[2] + padR;
 
       if (propDy < p.halfExtents[1] + 1.0 && Math.abs(propDx) < hx && Math.abs(propDz) < hz) {
-        const carSpdKmh = carSpd * 3.6;
+        const directionLength=Math.max(.01,Math.hypot(propDx,propDz));
+        const closing=fixtureContact?Math.max(0,-chassisBody.velocity.x*fixtureContact.nx-chassisBody.velocity.z*fixtureContact.nz):Math.max(0,((p.body.velocity.x-chassisBody.velocity.x)*propDx+(p.body.velocity.z-chassisBody.velocity.z)*propDz)/directionLength);
+        const carSpdKmh = closing * 3.6;
         const minKmh = getPropSmashMinSpeedKmh(p.kind);
-        if (carSpdKmh >= minKmh && p.smashCooldown <= 0) {
-          handlePropSmash(p, carSpd);
+        if (!p.indestructible&&carSpdKmh >= minKmh && p.smashCooldown <= 0) {
+          handlePropSmash(p, closing);
           if (p.smashed) continue;
         } else if (!p.isPhysicsToy) {
           // Below destruction threshold: act as a firm solid obstacle with gentle pushout
+          if(fixtureContact){
+            chassisBody.position.x+=fixtureContact.dx;chassisBody.position.z+=fixtureContact.dz;
+            const vn=chassisBody.velocity.x*fixtureContact.nx+chassisBody.velocity.z*fixtureContact.nz;
+            if(vn<0){chassisBody.velocity.x-=1.08*vn*fixtureContact.nx;chassisBody.velocity.z-=1.08*vn*fixtureContact.nz;}
+            continue;
+          }
           const penX = hx - Math.abs(propDx);
           const penZ = hz - Math.abs(propDz);
           if (penX < penZ) {
@@ -1333,7 +1352,7 @@ export function mountCitySimulation(
         actor.x += actor.vx * dt;
         actor.y += actor.vy * dt;
         actor.z += actor.vz * dt;
-        const floorY = groundHeightAt(actor.x, actor.z);
+        const floorY = worldSurfaceHeightAt(actor.x, actor.z);
         if (actor.y <= floorY) {
           actor.y = floorY;
           actor.vy *= -0.3;
@@ -1347,7 +1366,7 @@ export function mountCitySimulation(
         if (actor.knockedTimer <= 0) {
           actor.x = actor.homeX;
           actor.z = actor.homeZ;
-          actor.y = groundHeightAt(actor.x, actor.z);
+          actor.y = worldSurfaceHeightAt(actor.x, actor.z);
           actor.vx = 0;
           actor.vy = 0;
           actor.vz = 0;
@@ -1435,7 +1454,7 @@ export function mountCitySimulation(
         }
       }
 
-      actor.y = groundHeightAt(actor.x, actor.z);
+      actor.y = worldSurfaceHeightAt(actor.x, actor.z);
       actor.heading = actor.wanderAngle;
 
       const distMoved = Math.hypot(stepX, stepZ);
@@ -1455,7 +1474,6 @@ export function mountCitySimulation(
     const py = chassisBody.position.y;
     const pz = chassisBody.position.z;
     const playerSpd = Math.hypot(chassisBody.velocity.x, chassisBody.velocity.z);
-    const loops = worldData.trafficLoops;
 
     for (let i = aiVehicles.length - 1; i >= 0; i--) {
       const ai = aiVehicles[i];
@@ -1482,20 +1500,14 @@ export function mountCitySimulation(
           });
         }
         if (ai.launchedTimer <= 0) {
-          const loop = loops[ai.loopIdx % loops.length];
-          const safeWp = ai.waypointIdx % loop.length;
-          const prevWp = (safeWp - 1 + loop.length) % loop.length;
-          const wp = loop[safeWp];
-          const wpPrev = loop[prevWp];
-          const ax = wp[0];
-          const az = wp[1];
-          const resetYaw = Math.atan2(wp[0] - wpPrev[0], wp[1] - wpPrev[1]);
+          const route=trafficRoutes[ai.loopIdx];ai.motion.distance=(ai.motion.distance+3)%route.length;ai.motion.speed=0;ai.motion.steering=0;route.sample(ai.motion.distance,_trafficPose);
+          const ax=_trafficPose.x,az=_trafficPose.z,resetYaw=_trafficPose.yaw;
           ai.body.type = CANNON.Body.KINEMATIC;
           ai.body.mass = 0;
           ai.body.updateMassProperties();
           ai.body.collisionResponse = false;
           ai.body.collisionFilterMask = COLLISION_GROUPS.CAR | COLLISION_GROUPS.TOY;
-          const ay = trafficSurfaceY(ax, az) + 0.52;
+          const ay = trafficSurfaceY(ax, az) + ai.rideHeight;
           ai.body.position.set(ax, ay, az);
           ai.body.quaternion.setFromEuler(0, resetYaw, 0);
           ai.body.previousPosition.copy(ai.body.position);
@@ -1519,28 +1531,19 @@ export function mountCitySimulation(
         const dxP = px - ax;
         const dzP = pz - az;
         const distSq = dxP * dxP + dzP * dzP;
-        if (distSq < 9.6 && Math.abs(py - ayCur) < 2.2) {
-          const relSpd = Math.hypot(
-            chassisBody.velocity.x - ai.body.velocity.x,
-            chassisBody.velocity.z - ai.body.velocity.z,
-          );
-          if (relSpd > 3.2 || playerSpd > 3.5) {
-            const specCur = VEHICLE_SPECS[currentVehicleId];
-            const launchPower = Math.max(12, Math.max(relSpd, playerSpd) * (specCur.mass / 720));
+        const heading=new CANNON.Vec3();ai.body.quaternion.vmult(new CANNON.Vec3(0,0,1),heading);
+        const along=dxP*heading.x+dzP*heading.z,across=dxP*heading.z-dzP*heading.x;
+        if (distSq < (ai.halfLength+2)**2&&Math.abs(along)<ai.halfLength+1.1&&Math.abs(across)<ai.halfWidth+.7&&Math.abs(py - ayCur) < 2.2) {
+          const distance=Math.max(.01,Math.sqrt(distSq));
+          const launchPower=Math.max(0,-((chassisBody.velocity.x-ai.body.velocity.x)*dxP+(chassisBody.velocity.z-ai.body.velocity.z)*dzP)/distance);
+          if (launchPower > 2.2) {
             launchAiCar(ai, launchPower);
-            chassisBody.velocity.x *= 0.92;
-            chassisBody.velocity.z *= 0.92;
+            const retention=impactVehicleRetention(launchPower,trafficImpactMass(ai.kind));
+            chassisBody.velocity.x *= retention;
+            chassisBody.velocity.z *= retention;
             continue;
           }
         }
-      }
-
-      const loop = loops[ai.loopIdx % loops.length];
-      const wp = loop[ai.waypointIdx % loop.length];
-      const targetX = wp[0];
-      const targetZ = wp[1];
-      if (Math.hypot(targetX - ax, targetZ - az) < 8.5) {
-        ai.waypointIdx = (ai.waypointIdx + 1) % loop.length;
       }
 
       const distToPlayer = Math.hypot(px - ax, pz - az);
@@ -1568,32 +1571,27 @@ export function mountCitySimulation(
         }
       }
 
-      const nextWpPt = loop[ai.waypointIdx % loop.length];
-      const desiredYaw = Math.atan2(nextWpPt[0] - ax, nextWpPt[1] - az);
-      let diff = desiredYaw - currentYaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-
-      const maxTurn = Math.min(Math.abs(diff), 3.4 * dt);
-      const smoothYaw = currentYaw + Math.sign(diff) * maxTurn;
+      advanceTraffic(trafficRoutes[ai.loopIdx],ai.motion,dt,desiredSpd,ai.halfLength*1.36,_trafficPose);
+      const smoothYaw=_trafficPose.yaw,actualSpeed=ai.motion.speed;
       const moveX = Math.sin(smoothYaw);
       const moveZ = Math.cos(smoothYaw);
 
-      const nx = ax + moveX * desiredSpd * dt;
-      const nz = az + moveZ * desiredSpd * dt;
-      const ny = trafficSurfaceY(nx, nz) + 0.52;
+      const nx = _trafficPose.x;
+      const nz = _trafficPose.z;
+      const ny = trafficSurfaceY(nx, nz) + ai.rideHeight;
 
       const yAhead = trafficSurfaceY(nx + moveX * 1.6, nz + moveZ * 1.6);
       const yBehind = trafficSurfaceY(nx - moveX * 1.6, nz - moveZ * 1.6);
       const slopePitch = Math.atan2(yAhead - yBehind, 3.2);
 
       ai.body.position.set(nx, ny, nz);
-      ai.body.quaternion.setFromEuler(-slopePitch, smoothYaw, 0, 'YXZ');
+      const lean=ai.kind==='motorcycle'?THREE.MathUtils.clamp(-actualSpeed*actualSpeed*_trafficPose.curvature*.03,-.18,.18):0;
+      ai.body.quaternion.setFromEuler(-slopePitch, smoothYaw, lean, 'YXZ');
       ai.body.previousPosition.copy(ai.body.position);
       ai.body.interpolatedPosition.copy(ai.body.position);
       ai.body.previousQuaternion.copy(ai.body.quaternion);
       ai.body.interpolatedQuaternion.copy(ai.body.quaternion);
-      ai.body.velocity.set(moveX * desiredSpd, 0, moveZ * desiredSpd);
+      ai.body.velocity.set(moveX * actualSpeed, 0, moveZ * actualSpeed);
       ai.body.angularVelocity.setZero();
 
       ai.mesh.position.set(nx, ny, nz);
@@ -1605,12 +1603,8 @@ export function mountCitySimulation(
       );
 
       for (const w of ai.wheels) {
-        w.rotation.x += desiredSpd * dt * 0.65;
+        w.rotation.order='YXZ';w.rotation.x+=actualSpeed*dt/(TRAFFIC_SPECS[ai.kind].radius*TRAFFIC_SCALE);w.rotation.y=w.position.z>0?ai.motion.steering:0;
       }
-
-      ai.lastX = nx;
-      ai.lastZ = nz;
-      ai.stuckTimer = 0;
     }
   };
 
@@ -1657,38 +1651,31 @@ export function mountCitySimulation(
   };
 
   // ============================================================
-  // 8. ZERO-JITTER 3RD-PERSON CHASE CAMERA WITH WALL PULL-IN & SMOOTH FOV
+  // 8. SMOOTH CHASE CAMERA WITH WALL PULL-IN
   // ============================================================
-  const updateThirdPersonCamera = (dt: number, speedKmh: number, boosting: boolean) => {
+  const updateThirdPersonCamera = (dt: number, speedKmh: number, boosting: boolean, moving: boolean) => {
     const camCfg = CAMERA_OFFSETS[cameraPreset];
     _vecA.set(0, 0, 1).applyQuaternion(playerVisual.group.quaternion);
     const carYaw = Math.atan2(_vecA.x, _vecA.z);
 
-    // Exponentially damp camera yaw behind car heading (shortest angular arc)
-    let yawDiff = carYaw - camYaw;
-    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-    const yawRate = 1 - Math.exp(-6.2 * dt);
-    camYaw += yawDiff * yawRate;
-
-    const fwdX = Math.sin(camYaw);
-    const fwdZ = Math.cos(camYaw);
-
-    const px = playerVisual.group.position.x;
-    const py = playerVisual.group.position.y;
-    const pz = playerVisual.group.position.z;
-
-    camAnchorY = THREE.MathUtils.damp(camAnchorY, py, 14, dt);
-    camSmoothSpeed = THREE.MathUtils.damp(camSmoothSpeed, speedKmh, 5.5, dt);
+    // Follow the travel direction during slides so the angled car stays visible.
+    const velocity = chassisBody.velocity;
+    const travelYaw = Math.atan2(velocity.x, velocity.z);
+    const travelDiff = Math.atan2(Math.sin(travelYaw - carYaw), Math.cos(travelYaw - carYaw));
+    const driftCameraBlend = THREE.MathUtils.smoothstep(speedKmh,15,35)*driftAmount*.4;
+    const targetYaw = carYaw + travelDiff * driftCameraBlend;
+    cameraFollow.update(dt,playerVisual.group.position,targetYaw,moving?velocity:{x:0,z:0},speedKmh,boosting,handlingController?.grounded??true);
+    const fwdX = Math.sin(cameraFollow.yaw),fwdZ = Math.cos(cameraFollow.yaw);
+    const px=cameraFollow.anchor.x,pz=cameraFollow.anchor.z,camAnchorY=cameraFollow.anchor.y;
 
     _camTarget.set(
       px + fwdX * camCfg.lookAhead * 0.45,
-      camAnchorY + 1.48,
+      camAnchorY + VEHICLE_SPECS[currentVehicleId].chassisSize[1]*1.1,
       pz + fwdZ * camCfg.lookAhead * 0.45,
     );
-    const extraDist = boosting ? 1.45 : Math.min(1.65, camSmoothSpeed / 108);
+    const extraDist = THREE.MathUtils.lerp(Math.min(1.65,cameraFollow.speedKmh/108),1.45,cameraFollow.boost);
     const baseDist = camCfg.dist + extraDist;
-    const baseHeight = camCfg.height + (boosting ? 0.25 : 0);
+    const baseHeight = camCfg.height + cameraFollow.boost*.25;
 
     const clearance = computeCeilingCameraClearance(
       px,
@@ -1698,7 +1685,7 @@ export function mountCitySimulation(
       baseHeight,
       baseDist,
     );
-    camCeilingHeight = THREE.MathUtils.damp(camCeilingHeight, clearance.height, 9.0, dt);
+    camCeilingHeight = Math.min(clearance.height,THREE.MathUtils.damp(camCeilingHeight, clearance.height, 9.0, dt));
     camCeilingDist = THREE.MathUtils.damp(camCeilingDist, clearance.dist, 9.0, dt);
 
     _camDesired.set(
@@ -1726,6 +1713,7 @@ export function mountCitySimulation(
     }
     for (let i = 0; i < worldData.ceilingBoxes.length; i++) {
       const ceil = worldData.ceilingBoxes[i];
+      if(ceil.disabled)continue;
       if (ceil.minY <= camAnchorY + 0.55) continue;
       const t = segmentBoxHitFraction(
         _camTarget.x,
@@ -1749,7 +1737,7 @@ export function mountCitySimulation(
       dt,
     );
 
-    // Direct car-locked polar offset (zero world-space lerp lag -> zero high-speed smearing/jitter!)
+    // The anchor follows predicted travel; body suspension does not shake the whole view.
     camera.position.lerpVectors(_camTarget, _camDesired, camPullFraction);
 
     // Keep camera above local ground slope
@@ -1757,7 +1745,7 @@ export function mountCitySimulation(
     if (camera.position.y < minCamGroundY) camera.position.y = minCamGroundY;
 
     // Smooth speed-based FOV kick (threshold avoids unneeded matrix rebuilds)
-    const targetFov = camCfg.fov + (boosting ? 6.0 : Math.min(4.2, camSmoothSpeed / 38));
+    const targetFov = camCfg.fov + THREE.MathUtils.lerp(Math.min(4.2,cameraFollow.speedKmh/38),6,cameraFollow.boost);
     const nextFov = THREE.MathUtils.damp(camera.fov, targetFov, 6.5, dt);
     if (Math.abs(camera.fov - nextFov) > 0.05) {
       camera.fov = nextFov;
@@ -1765,10 +1753,7 @@ export function mountCitySimulation(
     }
 
     if (trauma > 0) {
-      const shake = trauma * trauma * 0.95;
-      camera.position.x += (Math.random() - 0.5) * shake;
-      camera.position.y += (Math.random() - 0.5) * shake;
-      camera.position.z += (Math.random() - 0.5) * shake;
+      camera.position.add(cameraImpactOffset(elapsedSeconds,trauma,_vecB));
       trauma = Math.max(0, trauma - 2.6 * dt);
     }
 
@@ -1836,33 +1821,33 @@ export function mountCitySimulation(
     const now = performance.now();
     const rawDt = (now - lastTime) / 1000;
     lastTime = now;
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.12);
+    let physicsMs=0;
 
     worldData.shaderUniforms.uTime.value = now * 0.001;
+    updateVegetation(now * 0.001,chassisBody.position,chassisBody.velocity);
+    dayNight.update(gameState === 'paused' ? 0 : dt, chassisBody.position);
     if (worldData.lighthouseBeam) {
       worldData.lighthouseBeam.rotation.y += dt * 0.85;
     }
 
     if (gameState === 'title') {
+      if (handlingController) handlingController.enabled = false;
       vehicle.setBrake(25, 0);
       vehicle.setBrake(25, 1);
       vehicle.setBrake(25, 2);
       vehicle.setBrake(25, 3);
-      world.step(1 / 120, dt, 4);
+      simulationClock.advance(dt);
       enforceSolidBuildings(dt);
       updateAiVehicles(dt);
-      titlePanAngle += dt * 0.2;
-      const radius = 13.5;
-      camera.position.set(
-        chassisBody.position.x + Math.sin(titlePanAngle) * radius,
-        5.5,
-        chassisBody.position.z + Math.cos(titlePanAngle) * radius,
-      );
-      camera.lookAt(chassisBody.position.x, 1.5, chassisBody.position.z);
+      const titleCamera=CAMERA_OFFSETS[cameraPreset];
+      camera.position.set(chassisBody.position.x,1.4+titleCamera.height,chassisBody.position.z+titleCamera.dist);
+      camera.lookAt(chassisBody.position.x,1.4,chassisBody.position.z-6);
+
       worldData.skyDome.position.copy(camera.position);
       syncCarVisuals();
       updateBuildingOcclusion(dt);
-      worldData.waterMesh.position.y = -1.35 + Math.sin(now * 0.0009) * 0.05;
+      worldData.waterMesh.position.y = (-1.35 + Math.sin(now * 0.0009) * 0.05)*CITY_SCALE;
     } else if (gameState === 'playing') {
       elapsedSeconds += dt;
       if (comboTimer > 0) {
@@ -1871,18 +1856,25 @@ export function mountCitySimulation(
       }
       if (lastSmashLabelTimer > 0) lastSmashLabelTimer -= dt;
 
-      let speedKmh = 0;
-      let boosting = false;
+      let speedKmh = Math.hypot(chassisBody.velocity.x,chassisBody.velocity.z)*3.6;
+      let boosting = nitroVisualActive;
+      let cameraMotionAdvanced=false;
       if (hitstopTimer > 0) {
         hitstopTimer -= dt;
       } else {
         const ctrl = updateVehicleControls(dt);
         speedKmh = ctrl.speedKmh;
         boosting = ctrl.boosting;
+        demolition.impact(chassisBody,VEHICLE_SPECS[currentVehicleId].chassisSize[0]*.56,dt,VEHICLE_SPECS[currentVehicleId].chassisSize[2]*.55);
         const preStepVx = chassisBody.velocity.x;
         const preStepVz = chassisBody.velocity.z;
         toyOrAiImpactThisFrame = false;
-        world.step(1 / 120, dt, 8);
+        const physicsStart=performance.now();
+        (world.broadphase as CityBroadphase).queryTimeMs=0;(world.broadphase as CityBroadphase).queries=0;
+        simulationClock.advance(dt);
+        cameraMotionAdvanced=true;
+        physicsMs=performance.now()-physicsStart;
+        driftAmount = handlingController?.slideAmount ?? 0;
         if (toyOrAiImpactThisFrame) {
           const kept = preserveCollisionMomentum(
             preStepVx,
@@ -1898,9 +1890,11 @@ export function mountCitySimulation(
         }
         enforceSolidBuildings(dt);
         syncCarVisuals();
+        for(const item of worldData.physicsDecorations){item.mesh.position.set(item.body.position.x,item.body.position.y,item.body.position.z);item.mesh.quaternion.set(item.body.quaternion.x,item.body.quaternion.y,item.body.quaternion.z,item.body.quaternion.w);}
         updateAiVehicles(dt);
         updateLivingActors(dt);
         updatePropsAndHydrants(dt);
+        explosionSystem.update();
         updatePickups(dt);
         updateBoostPads(dt);
         soundEngine.updateContinuous({
@@ -1911,22 +1905,18 @@ export function mountCitySimulation(
       }
 
       particles.update(dt);
-      worldData.waterMesh.position.y = -1.35 + Math.sin(now * 0.0009) * 0.05;
+      worldData.waterMesh.position.y = (-1.35 + Math.sin(now * 0.0009) * 0.05)*CITY_SCALE;
       if (worldData.cargoShip) {
-        worldData.cargoShip.position.y = -1.2 + Math.sin(now * 0.0018) * 0.18;
+        worldData.cargoShip.position.y = (-1.2 + Math.sin(now * 0.0018) * 0.18)*CITY_SCALE;
         worldData.cargoShip.rotation.z = Math.sin(now * 0.0014) * 0.025;
       }
       if (worldData.cloudsGroup) {
         worldData.cloudsGroup.rotation.y += dt * 0.004;
       }
 
-      const snapX = snapToShadowTexel(playerVisual.group.position.x, shadowSpan, 2048);
-      const snapY = snapToShadowTexel(playerVisual.group.position.y, shadowSpan, 2048);
-      const snapZ = snapToShadowTexel(playerVisual.group.position.z, shadowSpan, 2048);
-      sunLight.position.set(snapX + 64, snapY + 92, snapZ + 48);
-      sunLight.target.position.set(snapX, snapY, snapZ);
 
-      updateThirdPersonCamera(dt, speedKmh, boosting);
+
+      updateThirdPersonCamera(dt, speedKmh, boosting,cameraMotionAdvanced);
       worldData.skyDome.position.copy(camera.position);
       const inside = updateBuildingOcclusion(dt);
 
@@ -1948,6 +1938,7 @@ export function mountCitySimulation(
           playerX: chassisBody.position.x,
           playerZ: chassisBody.position.z,
           playerHeading: heading,
+          mapRevision:demolition.revision,
           entities,
         });
       }
@@ -1959,6 +1950,16 @@ export function mountCitySimulation(
         _vecA.set(0, 0, 1).applyQuaternion(playerVisual.group.quaternion);
         const yaw = Math.atan2(_vecA.x, _vecA.z);
         document.body.dataset.pos = `${chassisBody.position.x.toFixed(1)},${chassisBody.position.y.toFixed(1)},${chassisBody.position.z.toFixed(1)},${yaw.toFixed(2)}`;
+        if (import.meta.env.DEV) {
+          const v = chassisBody.velocity;
+          document.body.dataset.driving = JSON.stringify({
+            speed: Number((Math.hypot(v.x, v.z) * 3.6).toFixed(1)),
+            slip: Number((Math.atan2(Math.abs(v.x * _vecA.z - v.z * _vecA.x), Math.abs(v.x * _vecA.x + v.z * _vecA.z)) * 180 / Math.PI).toFixed(1)),
+            grounded: handlingController?.grounded,
+            traction: Number((handlingController?.driveTraction ?? 1).toFixed(2)),
+            keys: Array.from(keysPressed),
+          });
+        }
         callbacks.onHudUpdate({
           score,
           bestScore,
@@ -1978,7 +1979,14 @@ export function mountCitySimulation(
       }
     }
 
-    renderer.render(scene, camera);
+    if (gameState !== 'paused') waterEffects.update(dt, camera, renderer.domElement.height);
+    worldData.fixtureBatcher?.update();
+    nitroLights.update(gameState === 'paused' ? 0 : dt, camera, playerVisual.group, VEHICLE_SPECS[currentVehicleId], gameState === 'playing' && nitroVisualActive);
+    explosionLights.update(gameState === 'paused' ? 0 : dt);
+    sceneryLod.update(dt,camera);
+    const renderStart=performance.now();renderer.info.autoReset=false;renderer.info.reset();
+    finishing.render(dt);
+    if(import.meta.env.DEV)document.body.dataset.performance=JSON.stringify({fps:Math.round(1/rawDt),frameMs:Math.round(rawDt*1000),physicsMs:Math.round(physicsMs),cpuMs:Math.round(performance.now()-now),renderMs:Math.round(performance.now()-renderStart),calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,bodies:world.bodies.length,awake:world.bodies.filter(b=>b.type===CANNON.Body.DYNAMIC&&b.sleepState!==CANNON.Body.SLEEPING).length,contacts:world.contacts.length,profile:world.profile,queryMs:Math.round((world.broadphase as CityBroadphase).queryTimeMs),queries:(world.broadphase as CityBroadphase).queries});
 
     if (isSoftwareGl) {
       afterDraw(tick);
@@ -1996,13 +2004,18 @@ export function mountCitySimulation(
   // ============================================================
   // 11. PUBLIC ENGINE CONTROLLER METHODS
   // ============================================================
-  const startGame = () => {
+  const startGame = (initialKeys: readonly string[] = []) => {
+    const enteringFromTitle = gameState === 'title';
     soundEngine.unlock();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
     keysPressed.clear();
+    for (const code of initialKeys) keysPressed.add(code);
     const spec = VEHICLE_SPECS[currentVehicleId];
+    particles.clearSkidTrails();
+    waterEffects.clearTransient();
+    nitroLights.clear();
     score = 0;
     combo = 0;
     comboTimer = 0;
@@ -2016,19 +2029,26 @@ export function mountCitySimulation(
     stuckFlippedTimer = 0;
     recoveringFlipTimer = 0;
 
-    spawnPlayerVehicle(currentVehicleId, false);
-    resetAllWorldEntities();
+    if (!enteringFromTitle) {
+      spawnPlayerVehicle(currentVehicleId, false);
+      resetAllWorldEntities();
+    } else {
+      handlingController?.reset();
+    jumpController?.reset();
+    }
 
     const camCfg = CAMERA_OFFSETS[cameraPreset];
-    camAnchorY = 1.4;
-    camSmoothSpeed = 0;
+    const q=chassisBody.quaternion;
+    cameraFollow.reset(chassisBody.position,Math.atan2(2*(q.x*q.z+q.w*q.y),1-2*(q.x*q.x+q.y*q.y)));
     camPullFraction = 1.0;
     camCeilingHeight = camCfg.height;
     camCeilingDist = camCfg.dist;
     camera.fov = camCfg.fov;
     camera.updateProjectionMatrix();
-    camera.position.set(0, 1.4 + camCfg.height, 8 + camCfg.dist);
-    camera.lookAt(0, 2.0, 2);
+    if (!enteringFromTitle) {
+      camera.position.set(0, 1.4 + camCfg.height, 8 + camCfg.dist);
+      camera.lookAt(0, 2.0, 2);
+    }
 
     gameState = 'playing';
     document.body.dataset.state = 'playing';
@@ -2062,6 +2082,12 @@ export function mountCitySimulation(
     startGame();
   };
 
+  const setDemolitionMode=(enabled:boolean)=>{
+    if(gameState!=='title')return;
+    demolition.enabled=enabled;callbacks.onDemolitionModeChange?.(enabled);
+    if(import.meta.env.DEV)document.body.dataset.demolitionMode=String(enabled);
+  };
+
   const returnToTitle = () => {
     keysPressed.clear();
     soundEngine.silenceAll();
@@ -2093,6 +2119,10 @@ export function mountCitySimulation(
 
   const flipCar = () => {
     if (gameState !== 'playing') return;
+    driftAmount = 0;
+    handlingController?.reset();
+    jumpController?.reset();
+    particles.endSkidTrails();
     stuckFlippedTimer = 0;
     chassisBody.wakeUp();
     const fwd = _vecA.set(0, 0, 1).applyQuaternion(playerVisual.group.quaternion);
@@ -2111,15 +2141,26 @@ export function mountCitySimulation(
 
   const dispose = () => {
     disposed = true;
+    scene.userData.disposed=true;
     cancelAnimationFrame(frameId);
     clearTimeout(frameId);
     soundEngine.silenceAll();
+    world.removeEventListener('preStep', recordSkidTrails);
+    handlingController?.dispose();
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', clearInputs);
     document.removeEventListener('visibilitychange', clearInputs);
     resizeObserver.disconnect();
     particles.dispose();
+    disposeBuildingFragments(worldData.demolitionBuildings);
+    waterEffects.dispose();
+    nitroLights.dispose();
+    explosionLights.dispose();
+    dayNight.dispose();
+    finishing.dispose();
+    outdoorEnvironment.dispose();
+    sunLight.shadow.dispose();
     shadowTex.dispose();
     renderer.dispose();
     if (renderer.domElement.parentNode === container) {
@@ -2128,6 +2169,7 @@ export function mountCitySimulation(
   };
 
   return {
+    setDemolitionMode,
     startGame,
     pauseGame,
     resumeGame,

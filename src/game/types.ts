@@ -55,6 +55,7 @@ export interface MinimapEntity {
 }
 
 export interface MinimapData {
+  mapRevision?:number;
   playerX: number;
   playerZ: number;
   playerHeading: number;
@@ -62,12 +63,31 @@ export interface MinimapData {
 }
 
 export interface SolidColliderBox {
+  disabled?: boolean;
   minX: number;
   maxX: number;
   minY: number;
   maxY: number;
   minZ: number;
   maxZ: number;
+}
+
+export interface DemolitionBuilding {
+  id:string;
+  root:THREE.Group;
+  bounds:SolidColliderBox;
+  walls:SolidColliderBox[];
+  blockers:SolidColliderBox[];
+  bodies:CANNON.Body[];
+  mapRect?:BuildingRect;
+  destroyed:boolean;
+}
+
+export interface PhysicsDecoration {
+  mesh: THREE.Group;
+  body: CANNON.Body;
+  spawnPos: [number, number, number];
+  spawnQuat: [number, number, number, number];
 }
 
 export interface OccludableBuilding {
@@ -81,6 +101,7 @@ export interface OccludableBuilding {
 }
 
 export interface OccluderMeshEntry {
+  owner?: THREE.Object3D;
   mesh: THREE.Mesh;
   material: THREE.MeshStandardMaterial;
   bounds: SolidColliderBox;
@@ -102,6 +123,8 @@ export interface BoostPadZone {
 }
 
 export type PropKind =
+  | 'fuelPump'
+  | 'explosiveCrate'
   | 'cone'
   | 'crate'
   | 'barrel'
@@ -131,9 +154,11 @@ export type PropKind =
   | 'waterTower'
   | 'brickWall'
   | 'gasCanopy'
-  | 'containerStack';
+  | 'containerStack'
+  | 'rock';
 
 export interface FracturePieceTemplate {
+  mass?: number;
   geometry: THREE.BufferGeometry;
   material: THREE.Material;
   localPos: [number, number, number];
@@ -142,6 +167,8 @@ export interface FracturePieceTemplate {
 }
 
 export interface DestructibleProp {
+  impactMass?:number;
+  hitBoxes?:SolidColliderBox[];
   id: number;
   kind: PropKind;
   mesh: THREE.Group;
@@ -155,6 +182,8 @@ export interface DestructibleProp {
   respawnTimer: number;
   isLargeStructure?: boolean;
   isExplosive?: boolean;
+  indestructible?: boolean;
+  occlusionBoxes?: SolidColliderBox[];
   isHydrant?: boolean;
   isTree?: boolean;
   isPhysicsToy?: boolean;
@@ -193,9 +222,12 @@ export interface LivingActor {
   points: number;
 }
 
-export type AiCarKind = 'civilian';
+export type AiCarKind = 'civilian'|'motorcycle'|'pickup'|'boxTruck'|'cargoTruck';
 
 export interface AiVehicle {
+  rideHeight:number;
+  halfWidth:number;
+  halfLength:number;
   id: number;
   kind: AiCarKind;
   mesh: THREE.Group;
@@ -203,10 +235,7 @@ export interface AiVehicle {
   body: CANNON.Body;
   speed: number;
   loopIdx: number;
-  waypointIdx: number;
-  stuckTimer: number;
-  lastX: number;
-  lastZ: number;
+  motion:{distance:number;speed:number;steering:number};
   launchedTimer: number;
 }
 
@@ -225,6 +254,8 @@ export interface PickupItem {
 }
 
 export interface BuildingRect {
+  id?:string;
+  disabled?:boolean;
   x: number;
   z: number;
   w: number;

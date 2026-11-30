@@ -1,3 +1,4 @@
+import { lakeTerrainHeight } from './park-layout';
 import type { CameraPreset, PropKind, SolidColliderBox, VehicleId, VehicleSpec } from './types';
 
 export const WORLD_PLAYABLE_RADIUS = 680;
@@ -13,20 +14,20 @@ export const COLLISION_GROUPS = {
 export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
   hatch: {
     id: 'hatch',
-    name: 'Turbo Rally Hatch',
-    koreanName: '터보 랠리 해치',
-    tagline: '폭발적인 가속과 정교한 코너링의 올라운더 머신',
+    name: 'RC Monster Rover',
+    koreanName: 'RC 몬스터 로버',
+    tagline: '큰 타이어로 도시를 누비는 작은 몬스터 픽업',
     color: 0xff5a36,
     accentColor: 0xffe066,
     mass: 820,
-    maxEngineForce: 3480,
+    maxEngineForce: 3260,
     maxBrakeForce: 92,
-    maxSpeedKmh: 158,
+    maxSpeedKmh: 144,
     maxSteerVal: 0.64,
     suspensionStiffness: 48,
     suspensionRestLength: 0.39,
-    wheelRadius: 0.43,
-    wheelWidth: 0.32,
+    wheelRadius: 0.59,
+    wheelWidth: 0.42,
     chassisSize: [1.88, 0.74, 3.72],
     nitroCapacity: 110,
     smashMultiplier: 1.2,
@@ -59,7 +60,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  * buildings, wide 4-lane streets, sidewalks, and Central Park.
  */
 export function groundHeightAt(x: number, z: number): number {
-  let h = 0;
+  let h = lakeTerrainHeight(x,z);
 
   // 1. North Uptown Foothills & Scenic Ridge (z: -240..-620): rises smoothly up to y = 16m
   if (z < -240) {
@@ -158,6 +159,7 @@ export function applySmashScore(params: {
  * Checks if a 3D point lies inside an axis-aligned bounding box.
  */
 export function isPointInsideBox(x: number, y: number, z: number, box: BoxBounds): boolean {
+  if(box.disabled)return false;
   return (
     x >= box.minX &&
     x <= box.maxX &&
@@ -188,6 +190,7 @@ export function resolveSolidBuildingOverlap(
 
   for (let i = 0; i < colliders.length; i++) {
     const b = colliders[i];
+    if(b.disabled)continue;
     if (py + carHalfHeight <= b.minY + 0.08 || py - carHalfHeight >= b.maxY - 0.05) {
       continue;
     }
@@ -238,6 +241,7 @@ export function segmentBoxHitFraction(
   box: BoxBounds,
   padding = 0,
 ): number | null {
+  if(box.disabled)return null;
   const minX = box.minX - padding;
   const maxX = box.maxX + padding;
   const minY = box.minY - padding * 0.5;
@@ -308,6 +312,7 @@ export function computeCeilingCameraClearance(
   let lowestCeilingY = Infinity;
   for (let i = 0; i < ceilingBoxes.length; i++) {
     const b = ceilingBoxes[i];
+    if(b.disabled)continue;
     if (b.minY <= py + 0.55 || b.minY > py + 11.0) continue;
     // Check generous 3m perimeter around car so camera transitions smoothly before entering
     if (px >= b.minX - 2.5 && px <= b.maxX + 2.5 && pz >= b.minZ - 2.5 && pz <= b.maxZ + 2.5) {
@@ -321,7 +326,7 @@ export function computeCeilingCameraClearance(
     return { height: baseHeight, dist: baseDist, underCeiling: false };
   }
 
-  const maxAllowedOffset = Math.max(1.45, lowestCeilingY - py - 0.6);
+  const maxAllowedOffset = Math.max(.38, lowestCeilingY - py - 0.35);
   const clampedHeight = Math.min(baseHeight, maxAllowedOffset);
   const distScale = clampedHeight < baseHeight ? 0.78 : 1.0;
   return {
@@ -490,6 +495,8 @@ export function computeMidAirUprightAngularVelocity(
  */
 export function getPropSmashMinSpeedKmh(kind: PropKind): number {
   switch (kind) {
+    case 'billboard':return 32;
+    case 'rock':return 20;
     case 'cone':
     case 'crate':
     case 'cart':
@@ -505,6 +512,8 @@ export function getPropSmashMinSpeedKmh(kind: PropKind): number {
     case 'lamp':
     case 'hydrant':
     case 'barrel':
+    case 'explosiveCrate':
+    case 'fuelPump':
     case 'bench':
     case 'cafeTable':
     case 'mailbox':
@@ -519,7 +528,6 @@ export function getPropSmashMinSpeedKmh(kind: PropKind): number {
       return 36;
     case 'parkedCar':
     case 'brickWall':
-    case 'billboard':
     case 'waterTower':
     case 'gasCanopy':
     case 'containerStack':
@@ -554,29 +562,11 @@ export function preserveCollisionMomentum(
   return { vx: postVx, vz: postVz, preserved: false };
 }
 
-/**
- * Prevents high-speed sideways slipping by damping lateral velocity perpendicular
- * to the car's heading when planted on tires and not intentionally drifting.
- */
-export function computeLateralGripVelocity(
-  vx: number,
-  vz: number,
-  rightX: number,
-  rightZ: number,
-  dt: number,
-  isDrifting: boolean,
-): { vx: number; vz: number } {
-  const rLen = Math.hypot(rightX, rightZ) || 1;
-  const nrx = rightX / rLen;
-  const nrz = rightZ / rLen;
-  const lateralSpeed = vx * nrx + vz * nrz;
-  const gripRate = isDrifting ? 1.4 : 7.8;
-  const damp = Math.exp(-gripRate * dt);
-  const removeLat = lateralSpeed * (1 - damp);
-  return {
-    vx: vx - nrx * removeLat,
-    vz: vz - nrz * removeLat,
-  };
+/** Fast sideways landings lose traction naturally, even without the handbrake. */
+export function computeNaturalSlideAmount(forwardSpeed: number, lateralSpeed: number): number {
+  const speedKmh = Math.hypot(forwardSpeed, lateralSpeed) * 3.6;
+  const slipAngle = Math.atan2(Math.abs(lateralSpeed), Math.abs(forwardSpeed));
+  return smoothstep(22, 80, speedKmh) * smoothstep(0.12, 0.65, slipAngle) * 0.72;
 }
 
 /**
@@ -585,11 +575,12 @@ export function computeLateralGripVelocity(
 export function getCityZoneName(x: number, z: number): string {
   if (Math.abs(x) <= 16 && z >= 122 && z <= 275) return '그랜드 하버 대교 (Grand Bridge)';
   if (z > 274) return '하버 아일랜드 항만 (Harbor Island)';
-  if (x >= 24 && x <= 102 && z >= -98 && z <= -24) return '센트럴 백화점 (Smash Mart)';
-  if (x >= -102 && x <= -24 && z >= -98 && z <= -24) return '3층 타워 주차장 (Park P1)';
+  if (x >= 24 && x <= 102 && z >= -98 && z <= -24) return '스매시 마트 (Smash Mart)';
+  if (x >= -106 && x <= -22 && z >= -102 && z <= -24) return '3층 타워 주차장 (Park P1)';
   if (x >= -276 && x <= -164 && z >= -104 && z <= -16) return '메가 스카이 플라자 3F (Mega Sky Plaza)';
-  if (x >= 166 && x <= 274 && z >= -102 && z <= -18) return '그랜드 4층 타워 주차장 (Grand Tower)';
-  if (x >= 20 && x <= 104 && z >= 20 && z <= 102) return '센트럴 파크 (Central Park)';
+  if (x >= 166 && x <= 274 && z >= -102 && z <= -18) return '시민 문화센터 (Culture Center)';
+  if (x >= 20 && x <= 290 && z >= 18 && z <= 102) return '인제 레이크 파크 (INJE Lake Park)';
+  if (x >= -270 && x <= -170 && z >= 22 && z <= 92) return '스매시 주유소 (Smash Fuel)';
   if (x >= -104 && x <= -20 && z >= 20 && z <= 102) return '공사장 스턴트 존 (Stunt Yard)';
   if (Math.abs(x) > 610 || z < -610 || z > 610) return '외곽 마운틴 패스 (Mountain Ridge)';
   if (z < -235) return '업타운 힐즈 전망대 (Uptown Hills)';

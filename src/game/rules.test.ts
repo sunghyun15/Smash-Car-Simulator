@@ -8,8 +8,8 @@ import {
   computeAntiRollCorrection,
   computeBoostDirection,
   computeCeilingCameraClearance,
-  computeLateralGripVelocity,
   computeMidAirUprightAngularVelocity,
+  computeNaturalSlideAmount,
   computeSelfRightingHopImpulse,
   getCityZoneName,
   getPropSmashMinSpeedKmh,
@@ -187,11 +187,13 @@ test('isPointInsideBox detects entering department store or parking garage', () 
 });
 
 test('getCityZoneName maps expanded districts accurately', () => {
-  assert.match(getCityZoneName(62, -62), /센트럴 백화점/);
+  assert.match(getCityZoneName(62, -62), /스매시 마트/);
   assert.match(getCityZoneName(-62, -62), /주차장/);
+  assert.match(getCityZoneName(220, -60), /문화센터/);
+  assert.match(getCityZoneName(184, 60), /레이크 파크/);
+  assert.match(getCityZoneName(-220, 57), /주유소/);
   assert.match(getCityZoneName(-220, -60), /메가 스카이 플라자/);
-  assert.match(getCityZoneName(220, -60), /그랜드 4층 타워/);
-  assert.match(getCityZoneName(62, 62), /센트럴 파크/);
+  assert.match(getCityZoneName(62, 62), /레이크 파크/);
   assert.match(getCityZoneName(0, 195), /그랜드 하버 대교/);
   assert.match(getCityZoneName(0, 320), /하버 아일랜드/);
   assert.match(getCityZoneName(0, -350), /업타운 힐즈/);
@@ -204,13 +206,10 @@ test('bridgeDeckHeightAt joins coastal road and harbor island smoothly', () => {
   assert.ok(Math.abs(bridgeDeckHeightAt(275) - (groundHeightAt(0, 275) + 0.03)) < 0.05);
 });
 
-test('computeLateralGripVelocity damps sideways slip sharply when gripping and allows slide when drifting', () => {
-  // Car facing North (right vector = (+1, 0)), sliding strongly East (vx=20, vz=-30)
-  const gripped = computeLateralGripVelocity(20, -30, 1, 0, 0.05, false);
-  const drifted = computeLateralGripVelocity(20, -30, 1, 0, 0.05, true);
-  assert.ok(gripped.vx < drifted.vx);
-  assert.ok(gripped.vx < 16);
-  assert.equal(gripped.vz, -30);
+test('speed and slip angle trigger natural traction loss without Space, while low-speed driving stays planted', () => {
+  assert.equal(computeNaturalSlideAmount(3, 2), 0);
+  assert.ok(computeNaturalSlideAmount(24, 14) > 0.4);
+  assert.ok(computeNaturalSlideAmount(24, 12) > computeNaturalSlideAmount(8, 4));
 });
 
 test('velocity-gated prop smash scales threshold from light toys to heavy structures', () => {

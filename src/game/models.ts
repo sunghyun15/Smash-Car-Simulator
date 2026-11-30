@@ -1,4 +1,8 @@
+import { createRoverVisual, createTrafficVisual } from './rc-vehicles';
+import { voxelizeObject } from './voxel-art';
 import * as THREE from 'three';
+import { softBox, woodBox, naturalMaterial, branchBetween } from './environment-art';
+import { createTreeCanopy } from './vegetation';
 import type { ActorKind, AiCarKind, FracturePieceTemplate, PropKind, VehicleSpec } from './types';
 
 export interface BuiltCarVisual {
@@ -25,8 +29,8 @@ function getWheelGeos(radius: number, width: number) {
 
 const tireMat = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.85, metalness: 0.08 });
 const rimMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.18, metalness: 0.88 });
-const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x1e3a5f, roughness: 0.06, metalness: 0.25, clearcoat: 1.0 });
-const chromeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.16, metalness: 0.92 });
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x425d5d, roughness: 0.3, metalness: 0.12, clearcoat: 0.4 });
+const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2dcc9, roughness: 0.44, metalness: 0.45 });
 const darkTrimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6, metalness: 0.28 });
 const headlightMat = new THREE.MeshStandardMaterial({ color: 0xfef9c3, emissive: 0xfef08a, emissiveIntensity: 1.5, roughness: 0.12 });
 const taillightMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 1.25, roughness: 0.18 });
@@ -45,6 +49,7 @@ export function createWheelVisual(radius: number, width: number): THREE.Group {
   const spoke3 = new THREE.Mesh(spokeGeo, darkTrimMat);
   spoke3.rotation.x = -Math.PI / 3;
   g.add(tMesh, hMesh, lMesh, spoke1, spoke2, spoke3);
+  voxelizeObject(g,Math.max(.05,radius*.18));
   return g;
 }
 
@@ -134,203 +139,11 @@ function getParkedCarGeos() {
   return cachedParkedCarGeos;
 }
 
-export function createPlayerCarVisual(spec: VehicleSpec, shadowTex: THREE.Texture): BuiltCarVisual {
-  const group = new THREE.Group();
-  const bodyMeshes: THREE.Mesh[] = [];
-
-  const [cw, ch, cl] = spec.chassisSize;
-  const paintMat = new THREE.MeshPhysicalMaterial({
-    color: spec.color,
-    roughness: 0.2,
-    metalness: 0.42,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.1,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: spec.accentColor,
-    roughness: 0.3,
-    metalness: 0.25,
-  });
-
-  // 1. Sculpted Beveled Lower Hull + Side Skirts + Curved Fender Arches
-  const lowerHull = new THREE.Mesh(createSculptedHullGeometry(cw, ch, cl), paintMat);
-  lowerHull.position.y = 0.04;
-  lowerHull.castShadow = true;
-  lowerHull.receiveShadow = true;
-  group.add(lowerHull);
-  bodyMeshes.push(lowerHull);
-
-  const skirt = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.08, ch * 0.16, cl * 0.52), darkTrimMat);
-  skirt.position.set(0, -ch * 0.22, 0);
-  group.add(skirt);
-
-  const archGeo = new THREE.TorusGeometry(spec.wheelRadius * 1.0, 0.06, 8, 14, Math.PI);
-  archGeo.rotateY(Math.PI / 2);
-  for (const ax of [-cw * 0.47, cw * 0.47]) {
-    for (const az of [cl * 0.34, -cl * 0.34]) {
-      const arch = new THREE.Mesh(archGeo, darkTrimMat);
-      arch.position.set(ax, -0.17, az);
-      group.add(arch);
-    }
-  }
-
-  // 2. Sculpted Sloped Cabin / Greenhouse with Glass Band & B-Pillars
-  const cabinW = cw * 0.82;
-  const cabinH = ch * 0.64;
-  const cabinL = cl * 0.56;
-  const cabinZ = -0.18;
-
-  const cabin = new THREE.Mesh(
-    createSculptedCabinGeometry(cabinW, cabinH, cabinL, false),
-    paintMat,
-  );
-  cabin.position.set(0, ch * 0.28, cabinZ);
-  cabin.castShadow = true;
-  group.add(cabin);
-  bodyMeshes.push(cabin);
-
-  const windShield = new THREE.Mesh(
-    createSculptedCabinGeometry(cabinW + 0.05, cabinH * 0.58, cabinL * 0.88, false),
-    glassMat,
-  );
-  windShield.position.set(0, ch * 0.31, cabinZ);
-  group.add(windShield);
-
-  const bPillar = new THREE.Mesh(new THREE.BoxGeometry(cabinW + 0.06, cabinH * 0.68, 0.14), darkTrimMat);
-  bPillar.position.set(0, ch * 0.28 + cabinH * 0.45, cabinZ);
-  group.add(bPillar);
-
-  // Side Mirrors
-  const mirGeo = new THREE.BoxGeometry(0.18, 0.12, 0.16);
-  const mirL = new THREE.Mesh(mirGeo, paintMat);
-  mirL.position.set(-cw * 0.54, ch * 0.36, cabinZ + cabinL * 0.28);
-  const mirR = new THREE.Mesh(mirGeo, paintMat);
-  mirR.position.set(cw * 0.54, ch * 0.36, cabinZ + cabinL * 0.28);
-  group.add(mirL, mirR);
-
-  // 3. Rally Hatch Roof Cap & Rear Wing Spoiler
-  const roofCap = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.72, 0.08, cabinL * 0.58), accentMat);
-  roofCap.position.set(0, ch * 0.28 + cabinH + 0.06, cabinZ - 0.04);
-  const spoiler = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.94, 0.09, 0.26), paintMat);
-  spoiler.position.set(0, ch * 0.28 + cabinH + 0.02, cabinZ - cabinL * 0.48);
-  group.add(roofCap, spoiler);
-
-  // 4. Front Grille, Bumpers, License Plate & Dual Exhaust Pipes
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.44, 0.2, 0.1), darkTrimMat);
-  grille.position.set(0, -0.02, cl * 0.49);
-  const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.06, 0.17, 0.18), chromeMat);
-  frontBumper.position.set(0, -ch * 0.22, cl * 0.49);
-  const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.06, 0.17, 0.18), chromeMat);
-  rearBumper.position.set(0, -ch * 0.22, -cl * 0.49);
-  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.16, 0.05), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 }));
-  plate.position.set(0, 0.02, -cl * 0.495);
-
-  const exGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.28, 10);
-  exGeo.rotateX(Math.PI / 2);
-  const exL = new THREE.Mesh(exGeo, chromeMat);
-  exL.position.set(-cw * 0.28, -ch * 0.26, -cl * 0.52);
-  const exR = new THREE.Mesh(exGeo, chromeMat);
-  exR.position.set(cw * 0.28, -ch * 0.26, -cl * 0.52);
-  group.add(grille, frontBumper, rearBumper, plate, exL, exR);
-
-  // 5. Headlights, Taillights & Rear Center Light Bar
-  const hlGeo = new THREE.BoxGeometry(0.34, 0.14, 0.09);
-  const hlL = new THREE.Mesh(hlGeo, headlightMat);
-  hlL.position.set(-cw * 0.33, 0.05, cl * 0.49);
-  const hlR = new THREE.Mesh(hlGeo, headlightMat);
-  hlR.position.set(cw * 0.33, 0.05, cl * 0.49);
-  const tlL = new THREE.Mesh(hlGeo, taillightMat);
-  tlL.position.set(-cw * 0.33, 0.09, -cl * 0.495);
-  const tlR = new THREE.Mesh(hlGeo, taillightMat);
-  tlR.position.set(cw * 0.33, 0.09, -cl * 0.495);
-  const tailBar = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.8, 0.06, 0.06), taillightMat);
-  tailBar.position.set(0, 0.12, -cl * 0.495);
-  group.add(hlL, hlR, tlL, tlR, tailBar);
-
-  // 6. Contact Shadow Disc
-  const shadowGeo = new THREE.PlaneGeometry(cw * 1.5, cl * 1.35);
-  shadowGeo.rotateX(-Math.PI / 2);
-  const shadow = new THREE.Mesh(
-    shadowGeo,
-    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.54, depthWrite: false }),
-  );
-  shadow.position.y = -spec.wheelRadius - 0.18;
-  group.add(shadow);
-
-  const wheels: THREE.Object3D[] = [];
-  for (let i = 0; i < 4; i++) {
-    wheels.push(createWheelVisual(spec.wheelRadius, spec.wheelWidth));
-  }
-
-  return { group, wheels, bodyMeshes };
+export function createPlayerCarVisual(spec:VehicleSpec,shadowTex:THREE.Texture):BuiltCarVisual {
+  return createRoverVisual(spec,shadowTex,createWheelVisual);
 }
-
-export function createAiCarVisual(_kind: AiCarKind, shadowTex: THREE.Texture, colorOverride?: number): BuiltCarVisual {
-  const group = new THREE.Group();
-  const cw = 1.86;
-  const ch = 0.72;
-  const cl = 3.92;
-
-  const baseColor = colorOverride ?? 0xfbbf24;
-  const bodyMat = new THREE.MeshPhysicalMaterial({
-    color: baseColor,
-    roughness: 0.25,
-    metalness: 0.35,
-    clearcoat: 0.72,
-  });
-
-  const hull = new THREE.Mesh(createSculptedHullGeometry(cw, ch, cl), bodyMat);
-  hull.castShadow = true;
-  hull.receiveShadow = true;
-  group.add(hull);
-
-  const cabin = new THREE.Mesh(createSculptedCabinGeometry(cw * 0.84, ch * 0.64, cl * 0.48, false), bodyMat);
-  cabin.position.set(0, ch * 0.28, -0.14);
-  cabin.castShadow = true;
-  group.add(cabin);
-
-  const win = new THREE.Mesh(createSculptedCabinGeometry(cw * 0.87, ch * 0.42, cl * 0.4, false), glassMat);
-  win.position.set(0, ch * 0.31, -0.14);
-  group.add(win);
-
-  const bumperF = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.08, 0.18, 0.2), chromeMat);
-  bumperF.position.set(0, -ch * 0.2, cl * 0.49);
-  group.add(bumperF);
-
-  const hlGeo = new THREE.BoxGeometry(0.32, 0.14, 0.08);
-  const hlL = new THREE.Mesh(hlGeo, headlightMat);
-  hlL.position.set(-cw * 0.32, 0.05, cl * 0.49);
-  const hlR = new THREE.Mesh(hlGeo, headlightMat);
-  hlR.position.set(cw * 0.32, 0.05, cl * 0.49);
-  group.add(hlL, hlR);
-
-  const wheels: THREE.Object3D[] = [];
-  const wR = 0.4;
-  const wW = 0.28;
-  const wheelY = -0.12;
-  const wheelCoords: [number, number, number][] = [
-    [-cw * 0.48, wheelY, cl * 0.32],
-    [cw * 0.48, wheelY, cl * 0.32],
-    [-cw * 0.48, wheelY, -cl * 0.32],
-    [cw * 0.48, wheelY, -cl * 0.32],
-  ];
-  for (const [wx, wy, wz] of wheelCoords) {
-    const w = createWheelVisual(wR, wW);
-    w.position.set(wx, wy, wz);
-    group.add(w);
-    wheels.push(w);
-  }
-
-  const shadowGeo = new THREE.PlaneGeometry(cw * 1.45, cl * 1.3);
-  shadowGeo.rotateX(-Math.PI / 2);
-  const shadow = new THREE.Mesh(
-    shadowGeo,
-    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.5, depthWrite: false }),
-  );
-  shadow.position.y = wheelY - wR + 0.02;
-  group.add(shadow);
-
-  return { group, wheels, bodyMeshes: [hull, cabin] };
+export function createAiCarVisual(kind:AiCarKind,shadowTex:THREE.Texture,color?:number):BuiltCarVisual {
+  return createTrafficVisual(kind,shadowTex,createWheelVisual,color);
 }
 
 // ============================================================
@@ -350,7 +163,7 @@ function getMat(hex: number, roughness = 0.68, metalness = 0.1, emissiveHex = 0)
         metalness,
         emissive: emissiveHex,
         emissiveIntensity: emissiveHex ? 1.1 : 0,
-        flatShading: true,
+        flatShading: false,
       }),
     );
   }
@@ -364,20 +177,13 @@ const lampPoolMat = new THREE.MeshBasicMaterial({
   depthWrite: false,
 });
 
-function extractFractureParts(group: THREE.Group, halfH: number): FracturePieceTemplate[] {
-  const parts: FracturePieceTemplate[] = [];
-  group.traverse((obj) => {
-    if (obj instanceof THREE.Mesh && !obj.userData.noFracture) {
-      parts.push({
-        geometry: obj.geometry,
-        material: obj.material as THREE.Material,
-        localPos: [obj.position.x, obj.position.y - halfH, obj.position.z],
-        localRot: [obj.rotation.x, obj.rotation.y, obj.rotation.z],
-        localScale: [obj.scale.x, obj.scale.y, obj.scale.z],
-      });
-    }
-  });
-  return parts;
+export function extractFractureParts(group:THREE.Group,halfH:number):FracturePieceTemplate[]{
+  const parts:FracturePieceTemplate[]=[];group.updateMatrixWorld(true);
+  const inverse=group.matrixWorld.clone().invert(),position=new THREE.Vector3(),rotation=new THREE.Quaternion(),scale=new THREE.Vector3(),euler=new THREE.Euler();
+  group.traverse(object=>{if(!(object instanceof THREE.Mesh)||object.userData.noFracture)return;
+    new THREE.Matrix4().multiplyMatrices(inverse,object.matrixWorld).decompose(position,rotation,scale);euler.setFromQuaternion(rotation);
+    parts.push({geometry:object.geometry,material:object.material as THREE.Material,localPos:[position.x,position.y-halfH,position.z],localRot:[euler.x,euler.y,euler.z],localScale:[scale.x,scale.y,scale.z]});
+  });return parts;
 }
 
 export interface BuiltPropResult {
@@ -398,16 +204,21 @@ export function createPropVisual(kind: PropKind): BuiltPropResult {
     mass: number,
     points: number,
     extra?: { isLargeStructure?: boolean; isTree?: boolean },
-  ): BuiltPropResult => ({
-    group: g,
-    halfExtents,
-    mass,
-    points,
-    parts: extractFractureParts(g, halfExtents[1]),
-    ...extra,
-  });
+  ): BuiltPropResult => {
+    const scale=kind==='crate'?1.55:kind==='barrel'||kind==='bench'||kind==='trashCan'?1.2:kind==='parkedCar'?1.15:1;
+    const group=scale===1?g:new THREE.Group();
+    if(scale!==1){g.scale.multiplyScalar(scale);group.add(g);}
+    if(kind==='bowlingBall')group.userData.noVoxel=true;
+    else if(kind.startsWith('tree'))group.userData.natural=true;
+    else voxelizeObject(group,.22);
+    const extents=halfExtents.map(value=>value*scale) as [number,number,number];
+    return {group,halfExtents:extents,mass:mass*scale*scale,points,parts:extractFractureParts(group,extents[1]),...extra};
+  };
 
   switch (kind) {
+    case 'rock':{
+      const rock=new THREE.Mesh(new THREE.DodecahedronGeometry(.8,0),getMat(0xa6a99c,1));rock.position.y=.5;rock.scale.y=.7;g.userData.natural=true;g.add(rock);return finish([.8,.6,.8],28,60);
+    }
     case 'cone': {
       const base = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.12, 0.68), getMat(0xea580c, 0.6));
       base.position.y = 0.06;
@@ -421,17 +232,26 @@ export function createPropVisual(kind: PropKind): BuiltPropResult {
       return finish([0.36, 0.42, 0.36], 3, 25);
     }
     case 'crate': {
-      const box = new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.18, 1.18), getMat(0xc08446, 0.85));
-      box.position.y = 0.59;
-      const lid = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.18, 1.24), getMat(0x8c5928, 0.88));
-      lid.position.y = 1.12;
-      const plankA = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.18, 1.22), getMat(0x78350f, 0.88));
-      plankA.position.y = 0.59;
-      const plankB = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.22, 1.22), getMat(0x78350f, 0.88));
-      plankB.position.y = 0.59;
-      box.castShadow = true;
-      g.add(box, lid, plankA, plankB);
-      return finish([0.62, 0.6, 0.62], 7, 45);
+      const wood = naturalMaterial('wood');
+      const edgeWood = naturalMaterial('wood', 0xd5b48b);
+      const board = (w: number, h: number, d: number, x: number, y: number, z: number, mat = wood) => {
+        const mesh = new THREE.Mesh(woodBox(w, h, d), mat);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = mesh.receiveShadow = true;
+        g.add(mesh);
+        return mesh;
+      };
+      for (const side of [-1, 1]) {
+        for (let row = 0; row < 3; row++) {
+          board(1.12, 0.35, 0.09, 0, 0.23 + row * 0.36, side * 0.55);
+          board(0.09, 0.35, 1.02, side * 0.55, 0.23 + row * 0.36, 0);
+        }
+        const brace = board(0.13, 1.18, 0.08, 0, 0.6, side * 0.61, edgeWood);
+        brace.rotation.z = side * -0.72;
+      }
+      for (let i = 0; i < 3; i++) board(1.16, 0.1, 0.36, 0, 1.16, (i - 1) * 0.37);
+      for (const x of [-0.49, 0.49]) board(0.12, 1.16, 1.2, x, 0.6, 0, edgeWood);
+      return finish([0.62, 0.61, 0.65], 7, 45);
     }
     case 'barrel': {
       const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 1.18, 10), getMat(0xdc2626, 0.42, 0.35));
@@ -446,6 +266,14 @@ export function createPropVisual(kind: PropKind): BuiltPropResult {
       g.add(cyl, band1, band2, cap);
       return finish([0.5, 0.6, 0.5], 12, 85);
     }
+    case 'explosiveCrate': {
+      const red=getMat(0xb75642,1),yellow=getMat(0xd9b85a,1),dark=getMat(0x35433d,1);
+      const part=(w:number,h:number,d:number,x:number,y:number,z:number,mat:THREE.Material)=>{const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);mesh.position.set(x,y,z);mesh.castShadow=mesh.receiveShadow=true;g.add(mesh);return mesh;};
+      part(1.25,1.05,1.05,0,.525,0,red);part(1.35,.13,1.15,0,1.1,0,yellow);part(1.35,.12,1.15,0,.06,0,yellow);
+      for(const side of [-1,1]){part(.13,1.04,1.1,side*.53,.58,0,yellow);const mark=part(.12,.7,.055,0,.6,side*.55,dark);mark.rotation.z=.6;const cross=part(.12,.7,.055,0,.6,side*.55,dark);cross.rotation.z=-.6;}
+      return finish([.68,.62,.59],18,160);
+    }
+    case 'fuelPump':return createPropVisual('mailbox');
     case 'hydrant': {
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.38, 0.2, 8), getMat(0x991b1b, 0.4, 0.4));
       base.position.y = 0.1;
@@ -460,44 +288,42 @@ export function createPropVisual(kind: PropKind): BuiltPropResult {
       return finish([0.38, 0.56, 0.38], 14, 120);
     }
     case 'lamp': {
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.52, 12), getMat(0x334155, 0.38, 0.72));
-      base.position.y = 0.26;
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 3.9, 12), getMat(0x475569, 0.36, 0.75));
-      pole.position.y = 2.2;
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.14, 0.16), getMat(0x475569, 0.36, 0.75));
-      arm.position.set(0.45, 4.08, 0);
-      const bulb = new THREE.Mesh(
-        new THREE.SphereGeometry(0.24, 12, 10),
-        getMat(0xfef08a, 0.18, 0.1, 0xfde047),
-      );
-      bulb.position.set(0.85, 3.94, 0);
-      const halo = new THREE.Mesh(
-        new THREE.SphereGeometry(0.46, 10, 8),
-        new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.22, depthWrite: false }),
-      );
-      halo.position.copy(bulb.position);
-      halo.userData.noFracture = true;
-      // Warm light pool on ground (excluded from flying debris)
-      const lightPool = new THREE.Mesh(new THREE.CircleGeometry(2.8, 16), lampPoolMat);
-      lightPool.rotation.x = -Math.PI / 2;
-      lightPool.position.set(0.75, 0.05, 0);
-      lightPool.userData.noFracture = true;
-      pole.castShadow = true;
-      g.add(base, pole, arm, bulb, halo, lightPool);
-      return finish([0.36, 2.05, 0.36], 18, 95);
+      const paintedMetal = getMat(0x455c57, 0.7, 0.12);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.3, 0.4, 10), paintedMetal);
+      base.position.y = 0.2;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.14, 3.65, 10), paintedMetal);
+      pole.name='Streetlight pole';
+      pole.position.y = 2.04;
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 3.85, 0), new THREE.Vector3(0.05, 4.12, 0),
+        new THREE.Vector3(0.44, 4.27, 0), new THREE.Vector3(0.9, 4.17, 0),
+      ]);
+      const arm = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.085, 6, false), paintedMetal);
+      const hood = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.36, 0.18, 12), paintedMetal);
+      hood.position.set(0.91, 4.08, 0);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.21, 12, 8), getMat(0xffe8ae, 0.55, 0, 0xffd68d));
+      bulb.scale.y = 0.38;
+      bulb.position.set(0.91, 3.98, 0);
+      base.castShadow = pole.castShadow = arm.castShadow = hood.castShadow = true;
+      g.add(base, pole, arm, hood, bulb);
+      return finish([0.36, 2.14, 0.36], 18, 95);
     }
     case 'bench': {
-      const legL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.74), getMat(0x1f2937, 0.5, 0.65));
-      legL.position.set(-0.92, 0.28, 0);
-      const legR = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.74), getMat(0x1f2937, 0.5, 0.65));
-      legR.position.set(0.92, 0.28, 0);
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.14, 0.7), getMat(0xb45309, 0.78));
-      seat.position.y = 0.52;
-      const back = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.52, 0.12), getMat(0x92400e, 0.78));
-      back.position.set(0, 0.84, -0.28);
-      seat.castShadow = true;
-      g.add(legL, legR, seat, back);
-      return finish([1.08, 0.55, 0.4], 14, 65);
+      const metal = getMat(0x405550, 0.76, 0.12);
+      for (const x of [-0.85, 0.85]) {
+        const leg = new THREE.Mesh(softBox(0.14, 0.6, 0.66, 0.03), metal);
+        leg.position.set(x, 0.3, 0); leg.castShadow = true; g.add(leg);
+      }
+      for (let i = 0; i < 3; i++) {
+        const seat = new THREE.Mesh(woodBox(2.15, 0.1, 0.19), naturalMaterial('wood'));
+        seat.position.set(0, 0.57, (i - 1) * 0.22); seat.castShadow = true; g.add(seat);
+      }
+      for (let i = 0; i < 2; i++) {
+        const back = new THREE.Mesh(woodBox(2.15, 0.18, 0.09), naturalMaterial('wood'));
+        back.position.set(0, 0.8 + i * 0.23, -0.3); back.rotation.x = -0.12;
+        back.castShadow = true; g.add(back);
+      }
+      return finish([1.08, 0.57, 0.4], 14, 65);
     }
     case 'cafeTable': {
       const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.38, 0.86, 8), getMat(0x334155, 0.4, 0.72));
@@ -616,56 +442,23 @@ export function createPropVisual(kind: PropKind): BuiltPropResult {
       return finish([1.9, 1.5, 0.22], 12, 110);
     }
     case 'treePine': {
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.42, 2.1, 12), getMat(0x78350f, 0.9));
-      trunk.position.y = 1.05;
-      trunk.castShadow = true;
-      const c1 = new THREE.Mesh(new THREE.ConeGeometry(1.9, 2.6, 12), getMat(0x15803d, 0.82));
-      c1.position.y = 2.7;
-      c1.castShadow = true;
-      const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.45, 2.2, 12), getMat(0x16a34a, 0.82));
-      c2.position.y = 4.1;
-      c2.castShadow = true;
-      const c3 = new THREE.Mesh(new THREE.ConeGeometry(0.92, 1.7, 12), getMat(0x22c55e, 0.82));
-      c3.position.y = 5.3;
-      c3.castShadow = true;
-      g.add(trunk, c1, c2, c3);
-      return finish([0.7, 2.6, 0.7], 20, 90, { isTree: true });
+      g.add(branchBetween(new THREE.Vector3(0,0,0),new THREE.Vector3(0.08,5.1,0),0.29));
+      const crown=createTreeCanopy('pine'); crown.position.y=3.25; g.add(crown);
+      return finish([0.7,2.8,0.7],20,90,{isTree:true});
     }
     case 'treeRound': {
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.44, 2.2, 12), getMat(0x78350f, 0.9));
-      trunk.position.y = 1.1;
-      trunk.castShadow = true;
-      const cr1 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.55, 2), getMat(0x16a34a, 0.78));
-      cr1.position.y = 3.0;
-      cr1.castShadow = true;
-      const cr2 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.12, 2), getMat(0x4ade80, 0.78));
-      cr2.position.set(0.75, 3.5, 0.4);
-      cr2.castShadow = true;
-      const cr3 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.95, 2), getMat(0x22c55e, 0.78));
-      cr3.position.set(-0.7, 3.25, -0.35);
-      cr3.castShadow = true;
-      g.add(trunk, cr1, cr2, cr3);
-      return finish([0.7, 2.2, 0.7], 20, 90, { isTree: true });
+      g.add(branchBetween(new THREE.Vector3(0,0,0),new THREE.Vector3(0.12,3.2,-0.1),0.33));
+      for(const [x,y,z] of [[-0.8,2.9,0.2],[0.9,3.1,-0.2],[0.1,3.3,0.8]]) {
+        g.add(branchBetween(new THREE.Vector3(0.05,1.4,0),new THREE.Vector3(x,y,z),0.13));
+      }
+      const crown=createTreeCanopy('round'); crown.position.y=3.5; g.add(crown);
+      return finish([0.7,2.5,0.7],20,90,{isTree:true});
     }
     case 'treePalm': {
-      const t1 = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 2.1, 8), getMat(0x92400e, 0.88));
-      t1.position.y = 1.05;
-      t1.castShadow = true;
-      const t2 = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 2.2, 8), getMat(0xa16207, 0.88));
-      t2.position.set(0.15, 3.0, 0);
-      t2.rotation.z = -0.12;
-      t2.castShadow = true;
-      g.add(t1, t2);
-      for (let i = 0; i < 4; i++) {
-        const frond = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 2.1), getMat(i % 2 === 0 ? 0x22c55e : 0x16a34a, 0.78));
-        const ang = (i * Math.PI) / 2;
-        frond.position.set(0.28 + Math.sin(ang) * 0.85, 4.15, Math.cos(ang) * 0.85);
-        frond.rotation.y = ang;
-        frond.rotation.x = 0.25;
-        frond.castShadow = true;
-        g.add(frond);
-      }
-      return finish([0.65, 2.2, 0.65], 18, 95, { isTree: true });
+      g.add(branchBetween(new THREE.Vector3(0,0,0),new THREE.Vector3(0.12,2.1,0),0.3));
+      g.add(branchBetween(new THREE.Vector3(0.12,2.1,0),new THREE.Vector3(0.45,4.35,0),0.23));
+      const crown=createTreeCanopy('palm'); crown.position.set(0.45,4.3,0); g.add(crown);
+      return finish([0.65,2.4,0.65],18,95,{isTree:true});
     }
     case 'parkedCar': {
       const colors = [0x38bdf8, 0xfbbf24, 0x94a3b8, 0xf43f5e, 0x10b981, 0xe2e8f0, 0x3b82f6];
@@ -911,7 +704,8 @@ export function createPropVisual(kind: PropKind): BuiltPropResult {
         metalness: 0.35,
         clearcoat: 1.0,
       });
-      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.85, 20, 16), ballMat);
+      ballMat.userData.reflective=true;
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.85, 32, 24), ballMat);
       ball.position.y = 0.85;
       ball.castShadow = true;
       const holeMat = getMat(0x0f172a, 0.4, 0.2);

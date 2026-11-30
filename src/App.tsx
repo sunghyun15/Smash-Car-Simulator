@@ -1,3 +1,4 @@
+import { AnimatePresence } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { StatusModal } from './components/StatusModal';
@@ -38,6 +39,7 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [minimapRects, setMinimapRects] = useState<BuildingRect[]>([]);
   const [muted, setMuted] = useState<boolean>(false);
+  const [demolitionMode,setDemolitionMode]=useState(false);
 
   // Mount Three.js + Cannon-es simulation once in isolated container
   useEffect(() => {
@@ -53,6 +55,7 @@ export default function App() {
         onStateChange: (next) => {
           setGameState(next);
         },
+        onDemolitionModeChange:setDemolitionMode,
         onHudUpdate: (snap) => {
           setHud(snap);
         },
@@ -79,8 +82,8 @@ export default function App() {
     };
   }, []);
 
-  const handleStart = useCallback(() => {
-    engineRef.current?.startGame();
+  const handleStart = useCallback((initialKey?: string) => {
+    engineRef.current?.startGame(initialKey ? [initialKey] : []);
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -94,9 +97,10 @@ export default function App() {
       if (e.repeat) return;
       if (e.code === 'KeyM') {
         handleToggleMute();
-      } else if (gameState === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
+      } else if (gameState === 'title' && ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter'].includes(e.code)) {
+        if(e.code==='Enter'&&e.target instanceof Element&&e.target.closest('button'))return;
         e.preventDefault();
-        handleStart();
+        handleStart(e.code);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -112,12 +116,7 @@ export default function App() {
         className="absolute inset-0 w-full h-full"
       />
 
-      {gameState === 'title' && (
-        <TitleScreen
-          bestScore={hud.bestScore}
-          onStart={handleStart}
-        />
-      )}
+      <AnimatePresence>{gameState === 'title' && <TitleScreen key="title" demolitionMode={demolitionMode} onToggleDemolition={()=>engineRef.current?.setDemolitionMode(!demolitionMode)} />}</AnimatePresence>
 
       {gameState === 'playing' && (
         <GameHud

@@ -1,4 +1,6 @@
+import { CITY_SCALE } from './scale-config';
 import * as THREE from 'three';
+import { SCENE_LOOK } from './scene-look';
 
 export interface SharedShaderUniforms {
   uTime: { value: number };
@@ -11,11 +13,11 @@ export interface SharedShaderUniforms {
 export function createSharedShaderUniforms(): SharedShaderUniforms {
   return {
     uTime: { value: 0 },
-    uSunDir: { value: new THREE.Vector3(64, 92, 48).normalize() },
+    uSunDir: { value: SCENE_LOOK.sunDirection.clone() },
     // Bruno Simon MeshDefaultMaterial signature palette: warm sunlit key + cool violet-indigo shadow + terracotta bounce
     uSunColor: { value: new THREE.Color(0xfff4e0) },
-    uShadowColor: { value: new THREE.Color(0x766aa6) },
-    uBounceColor: { value: new THREE.Color(0xeca16d) },
+    uShadowColor: { value: new THREE.Color(SCENE_LOOK.shadow) },
+    uBounceColor: { value: new THREE.Color(SCENE_LOOK.bounce) },
   };
 }
 
@@ -36,71 +38,33 @@ export function applyBrunoSimonLighting(
   },
 ): THREE.MeshStandardMaterial {
   const hasBounce = options?.hasLightBounce ?? true;
-  const shadowStrength = options?.shadowStrength ?? 0.68;
-  const bounceStrength = hasBounce ? (options?.bounceStrength ?? 0.34) : 0.0;
+  const shadowStrength = options?.shadowStrength ?? 0.42;
+  const bounceStrength = hasBounce ? (options?.bounceStrength ?? 0.16) : 0.0;
 
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uSunDir = shared.uSunDir;
-    shader.uniforms.uSunColor = shared.uSunColor;
     shader.uniforms.uShadowColor = shared.uShadowColor;
     shader.uniforms.uBounceColor = shared.uBounceColor;
-    shader.uniforms.uShadowStrength = { value: shadowStrength };
-    shader.uniforms.uBounceStrength = { value: bounceStrength };
-
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-         varying vec3 vBsWorldPos;
-         varying vec3 vBsWorldNormal;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-         vec4 bsWPos = modelMatrix * vec4(transformed, 1.0);
-         vBsWorldPos = bsWPos.xyz;
-         vBsWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
-      );
-
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-         uniform vec3 uSunDir;
-         uniform vec3 uSunColor;
-         uniform vec3 uShadowColor;
-         uniform vec3 uBounceColor;
-         uniform float uShadowStrength;
-         uniform float uBounceStrength;
-         varying vec3 vBsWorldPos;
-         varying vec3 vBsWorldNormal;`,
-      )
-      .replace(
-        '#include <tonemapping_fragment>',
-        `// Bruno Simon core shadow wrap + colored shadow tint + ground light bounce
-         vec3 bsN = normalize(vBsWorldNormal);
-         float bsNdotL = dot(bsN, normalize(uSunDir));
-         float coreShadow = smoothstep(0.32, -0.24, bsNdotL);
-
-         float directLum = dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114));
-         float expectedDirect = max(0.02, dot(diffuseColor.rgb, vec3(0.3)) * max(0.0, bsNdotL) * 0.55);
-         float castShadow = smoothstep(0.65, 0.08, directLum / expectedDirect) * smoothstep(0.02, 0.18, bsNdotL);
-         float combinedShadow = clamp(max(coreShadow, castShadow * 0.85), 0.0, 1.0);
-
-         vec3 bsShadowCol = diffuseColor.rgb * uShadowColor;
-         vec3 warmLit = outgoingLight * mix(vec3(1.0), uSunColor, 0.42);
-         outgoingLight = mix(warmLit, mix(outgoingLight, bsShadowCol, 0.78), combinedShadow * uShadowStrength);
-
-         if (uBounceStrength > 0.001) {
-           float bOrient = smoothstep(-0.18, 0.75, -bsN.y);
-           float bDist = pow(clamp((18.0 - max(0.0, vBsWorldPos.y)) / 18.0, 0.0, 1.0), 2.0);
-           vec3 bounceCol = mix(uBounceColor, diffuseColor.rgb * uBounceColor * 1.25, 0.35);
-           outgoingLight = mix(outgoingLight, bounceCol, bOrient * bDist * uBounceStrength);
-         }
-         #include <tonemapping_fragment>`,
-      );
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vLightingWorld;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvLightingWorld=(modelMatrix*vec4(transformed,1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `
+      #include <common>
+      varying vec3 vLightingWorld;
+      uniform vec3 uShadowColor;
+      uniform vec3 uBounceColor;
+    `).replace('#include <lights_fragment_end>', `
+      #include <lights_fragment_end>
+      float directEnergy=dot(reflectedLight.directDiffuse,vec3(0.2126,0.7152,0.0722));
+      float indirectEnergy=dot(reflectedLight.indirectDiffuse,vec3(0.2126,0.7152,0.0722));
+      float shade=1.0-smoothstep(0.1,0.72,directEnergy/max(0.001,directEnergy+indirectEnergy));
+      vec3 skyTint=uShadowColor/max(0.1,dot(uShadowColor,vec3(0.333333)));
+      reflectedLight.indirectDiffuse*=mix(vec3(1.0),skyTint,shade*${shadowStrength.toFixed(3)}*0.6);
+      vec3 lightingNormal=inverseTransformDirection(normal,viewMatrix);
+      float nearGround=exp(-max(0.0,vLightingWorld.y)*0.12);
+      reflectedLight.indirectDiffuse+=diffuseColor.rgb*uBounceColor*nearGround*
+        (0.2+0.8*clamp(1.0-lightingNormal.y,0.0,1.0))*${(bounceStrength*0.24).toFixed(3)};
+    `);
   };
-  mat.customProgramCacheKey = () => `bruno-simon-${shadowStrength.toFixed(2)}-${bounceStrength.toFixed(2)}`;
+  mat.customProgramCacheKey=()=>`outdoor-indirect-v2-${shadowStrength.toFixed(2)}-${bounceStrength.toFixed(2)}`;
   return mat;
 }
 
@@ -114,6 +78,9 @@ export function createSkyDomeMesh(shared: SharedShaderUniforms): THREE.Mesh {
     uniforms: {
       uTime: shared.uTime,
       uSunDir: shared.uSunDir,
+      uZenith: { value: new THREE.Color(0x83a9c6) },
+      uMidSky: { value: new THREE.Color(0xc2d5e1) },
+      uHorizon: { value: new THREE.Color(0xdde1df) },
     },
     side: THREE.BackSide,
     depthWrite: false,
@@ -130,6 +97,7 @@ export function createSkyDomeMesh(shared: SharedShaderUniforms): THREE.Mesh {
       uniform float uTime;
       uniform vec3 uSunDir;
       varying vec3 vWorldDir;
+      uniform vec3 uZenith; uniform vec3 uMidSky; uniform vec3 uHorizon;
 
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -150,26 +118,28 @@ export function createSkyDomeMesh(shared: SharedShaderUniforms): THREE.Mesh {
         vec3 dir = normalize(vWorldDir);
         float h = clamp(dir.y, -0.2, 1.0);
 
-        vec3 zenithCol = vec3(0.24, 0.54, 0.90);
-        vec3 midSkyCol = vec3(0.60, 0.81, 0.97);
-        vec3 horizonCol = vec3(0.98, 0.82, 0.69);
+        vec3 zenithCol = uZenith;
+        vec3 midSkyCol = uMidSky;
+        vec3 horizonCol = uHorizon;
 
         vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.24, h));
         sky = mix(sky, zenithCol, smoothstep(0.20, 0.85, h));
 
         // Warm Bruno-Simon golden-peach horizon glow around sun azimuth
         float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-        sky += vec3(1.0, 0.72, 0.45) * pow(sunDot, 4.2) * 0.34;
+        sky += vec3(1.0, 0.72, 0.45) * pow(sunDot, 6.0) * 0.10;
         sky += vec3(1.0, 0.95, 0.84) * smoothstep(0.9965, 0.9994, sunDot) * 1.15;
 
         if (h > 0.03) {
           vec2 uv = dir.xz / (h + 0.25) * 1.4 + vec2(uTime * 0.008, uTime * 0.004);
           float c = noise(uv * 2.2) * 0.65 + noise(uv * 4.8) * 0.35;
-          float cloudMask = smoothstep(0.58, 0.84, c) * smoothstep(0.03, 0.22, h) * 0.24;
+          float cloudMask = smoothstep(0.58, 0.84, c) * smoothstep(0.03, 0.22, h) * 0.065;
           sky = mix(sky, vec3(1.0, 0.98, 0.94), cloudMask);
         }
 
         gl_FragColor = vec4(sky, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -218,11 +188,14 @@ export function applyStylizedTerrainShader(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-         vec2 gridUv = abs(fract(vTerrainWorldPos.xz * 0.125 - 0.5) - 0.5) / 0.022;
-         float gridLine = 1.0 - min(min(gridUv.x, gridUv.y), 1.0);
-         float flatMask = smoothstep(0.90, 0.99, vTerrainWorldNorm.y) * smoothstep(-0.3, 0.2, vTerrainWorldPos.y);
-         float outerFade = 1.0 - smoothstep(300.0, 620.0, length(vTerrainWorldPos.xz));
-         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.92 + vec3(0.06, 0.03, 0.01), gridLine * flatMask * outerFade * 0.36);
+         // Continuous earth and grass detail: no checkerboard painted onto the land.
+         vec2 groundUv = vTerrainWorldPos.xz;
+         float patches = sin(groundUv.x * 0.13 + sin(groundUv.y * 0.17)) * sin(groundUv.y * 0.11);
+         float fineGrain = fract(sin(dot(floor(groundUv * 22.0), vec2(127.1, 311.7))) * 43758.5453);
+         float grassMask = smoothstep(1.05, 1.28, diffuseColor.g / max(0.01, diffuseColor.r));
+         float blades = pow(max(0.0, sin(groundUv.x * 51.0 + sin(groundUv.y * 13.0))), 14.0);
+         diffuseColor.rgb *= 0.97 + patches * 0.035 + fineGrain * 0.045;
+         diffuseColor.rgb += vec3(0.012, 0.018, 0.004) * blades * grassMask;
 
          // Sculpted slope & elevation strata: foothills -> granite cliff face -> alpine snow crest
          float slopeSteep = 1.0 - smoothstep(0.52, 0.90, vTerrainWorldNorm.y);
@@ -236,16 +209,9 @@ export function applyStylizedTerrainShader(
          float shoreMask = 1.0 - smoothstep(0.0, 1.3, abs(vTerrainWorldPos.y + 0.4));
          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.96, 0.86, 0.66), shoreMask * 0.25);`,
       )
-      .replace(
-        '#include <tonemapping_fragment>',
-        `vec3 tNorm = normalize(vTerrainWorldNorm);
-         float tCoreShadow = smoothstep(0.28, -0.22, dot(tNorm, normalize(uSunDir)));
-         vec3 tShadowCol = diffuseColor.rgb * uShadowColor;
-         outgoingLight = mix(outgoingLight, mix(outgoingLight, tShadowCol, 0.74), tCoreShadow * 0.62);
-         #include <tonemapping_fragment>`,
-      );
+;
   };
-  mat.customProgramCacheKey = () => 'stylized-terrain-v4';
+  mat.customProgramCacheKey = () => 'stylized-terrain-v6';
 }
 
 /**
@@ -258,11 +224,13 @@ export function applyStylizedWaterShader(
 ): void {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = shared.uTime;
+    shader.uniforms.uCityScale={value:CITY_SCALE};
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
          uniform float uTime;
+         uniform float uCityScale;
          varying vec3 vWaterWorldPos;
          varying float vWaveHeight;`,
       )
@@ -270,9 +238,10 @@ export function applyStylizedWaterShader(
         '#include <begin_vertex>',
         `#include <begin_vertex>
          vec4 wPosPre = modelMatrix * vec4(transformed, 1.0);
-         float wave = sin(wPosPre.x * 0.16 + uTime * 2.1) * 0.14
-                    + cos(wPosPre.z * 0.22 + uTime * 1.6) * 0.12
-                    + sin((wPosPre.x + wPosPre.z) * 0.11 - uTime * 1.3) * 0.08;
+         vec2 waterQ=wPosPre.xz/uCityScale;
+         float wave = sin(waterQ.x * .22 + uTime * 1.55) * .22
+                    + cos(waterQ.y * .31 - uTime * 1.2) * .13
+                    + sin((waterQ.x + waterQ.y) * .14 - uTime * .95) * .07;
          transformed.y += wave;
          vWaveHeight = wave;
          vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
@@ -283,28 +252,38 @@ export function applyStylizedWaterShader(
         '#include <common>',
         `#include <common>
          uniform float uTime;
+         uniform float uCityScale;
          varying vec3 vWaterWorldPos;
          varying float vWaveHeight;`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-         float distNorthShore = abs(vWaterWorldPos.z - 130.0);
-         float distSouthShore = abs(vWaterWorldPos.z - 262.0);
-         float nearShore = smoothstep(24.0, 2.0, min(distNorthShore, distSouthShore));
-         vec3 deepCol = vec3(0.04, 0.44, 0.78);
-         vec3 shallowCol = vec3(0.16, 0.76, 0.86);
+         vec2 waterQ=vWaterWorldPos.xz/uCityScale;
+         float shoreDistance=max(0.0,min(waterQ.y-138.5,253.5-waterQ.y));
+         float nearShore = 1.0-smoothstep(2.0,24.0,shoreDistance);
+         vec3 deepCol = vec3(.045,.28,.42);
+         vec3 shallowCol = vec3(.18,.48,.48);
          diffuseColor.rgb = mix(deepCol, shallowCol, nearShore);
 
-         float crest = smoothstep(0.14, 0.30, vWaveHeight);
-         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.96, 1.0), crest * 0.42);
-
-         float foamLine = sin(min(distNorthShore, distSouthShore) * 1.4 - uTime * 2.8 + sin(vWaterWorldPos.x * 0.15));
-         float foam = smoothstep(0.62, 0.92, foamLine) * smoothstep(10.5, 0.5, min(distNorthShore, distSouthShore));
-         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.97, 0.99, 1.0), foam * 0.78);`,
+         float crest = smoothstep(.21,.37,vWaveHeight);
+         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.66,.83,.83),crest*.18);
+         float phase=shoreDistance*1.35+uTime*1.65+sin(waterQ.x*.16)*.75+sin(waterQ.x*.43+uTime*.4)*.22;
+         float foamLine=smoothstep(.48,.82,sin(phase));
+         float bubbles=sin(waterQ.x*2.8+sin(waterQ.y*3.1+uTime))*sin(waterQ.y*4.4-uTime*1.1);
+         float breakup=smoothstep(-.65,.45,bubbles);
+         float foam=foamLine*(.42+breakup*.58)*(1.0-smoothstep(1.0,10.0,shoreDistance));
+         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.96,.91),foam*.88);
+         diffuseColor.a=mix(diffuseColor.a,.92,foam*.65);`,
       );
+    shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      vec2 normalQ=vWaterWorldPos.xz/uCityScale;
+      float diagonal=.0098*cos((normalQ.x+normalQ.y)*.14-uTime*.95);
+      float sx=.0484*cos(normalQ.x*.22+uTime*1.55)+diagonal+sin(normalQ.y*2.4+uTime*2.1)*.012;
+      float sz=-.0403*sin(normalQ.y*.31-uTime*1.2)+diagonal+cos(normalQ.x*2.1-uTime*1.8)*.012;
+      normal=normalize(mat3(viewMatrix)*vec3(-sx,1.0,-sz));`);
   };
-  mat.customProgramCacheKey = () => 'stylized-water-v2';
+  mat.customProgramCacheKey = () => 'stylized-water-v3-coastal-swell';
 }
 
 export function createBoostPadMaterial(shared: SharedShaderUniforms): THREE.ShaderMaterial {
