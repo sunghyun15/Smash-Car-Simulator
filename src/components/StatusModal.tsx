@@ -1,22 +1,15 @@
 import React from 'react';
-import { VEHICLE_SPECS } from '../game/rules';
-import type { HudSnapshot, VehicleId } from '../game/types';
+import type { HudSnapshot } from '../game/types';
 
 interface StatusModalProps {
   hud: HudSnapshot;
-  selectedVehicle: VehicleId;
-  onSelectVehicle: (id: VehicleId) => void;
   onResume: () => void;
   onRestart: () => void;
   onReturnToTitle: () => void;
 }
 
-const VEHICLE_ORDER: VehicleId[] = ['hatch', 'muscle', 'monster'];
-
 export const StatusModal: React.FC<StatusModalProps> = ({
   hud,
-  selectedVehicle,
-  onSelectVehicle,
   onResume,
   onRestart,
   onReturnToTitle,
@@ -37,7 +30,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           일시정지 (PAUSED)
         </h2>
         <p className="text-sm text-slate-300 mb-4">
-          무제한 내구도로 도시 전체를 자유롭게 질주하고 파괴하세요.
+          도시 전체를 질주하며 다양한 구조물과 거리를 자유롭게 탐험하세요.
         </p>
 
         {/* Stat Tiles */}
@@ -59,39 +52,6 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             <div className="text-xl font-black text-sky-300 tabular-nums mt-0.5">
               {hud.bestScore.toLocaleString()}
             </div>
-          </div>
-        </div>
-
-        {/* Mid-game Instant Vehicle Swap */}
-        <div className="mb-5">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-2">
-            차량 즉시 교체 (SWITCH RIDE)
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            {VEHICLE_ORDER.map((vid) => {
-              const spec = VEHICLE_SPECS[vid];
-              const active = selectedVehicle === vid;
-              return (
-                <button
-                  key={vid}
-                  type="button"
-                  onClick={() => onSelectVehicle(vid)}
-                  className={`rounded-xl px-2.5 py-2 border-2 text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'border-amber-400 bg-slate-800'
-                      : 'border-slate-700 bg-slate-900/75 hover:border-slate-500'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className="inline-block w-2.5 h-2.5 rounded-sm border border-white/40 shrink-0"
-                      style={{ backgroundColor: `#${spec.color.toString(16).padStart(6, '0')}` }}
-                    />
-                    <span className="text-xs font-bold text-white truncate">{spec.koreanName}</span>
-                  </div>
-                </button>
-              );
-            })}
           </div>
         </div>
 
@@ -118,7 +78,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               onClick={onReturnToTitle}
               className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm border-2 border-slate-950 cursor-pointer"
             >
-              차량 선택 화면으로
+              타이틀 화면으로
             </button>
           </div>
         </div>

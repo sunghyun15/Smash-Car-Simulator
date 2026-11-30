@@ -3,13 +3,105 @@ import * as THREE from 'three';
 export interface SharedShaderUniforms {
   uTime: { value: number };
   uSunDir: { value: THREE.Vector3 };
+  uSunColor: { value: THREE.Color };
+  uShadowColor: { value: THREE.Color };
+  uBounceColor: { value: THREE.Color };
 }
 
 export function createSharedShaderUniforms(): SharedShaderUniforms {
   return {
     uTime: { value: 0 },
-    uSunDir: { value: new THREE.Vector3(55, 84, 42).normalize() },
+    uSunDir: { value: new THREE.Vector3(64, 92, 48).normalize() },
+    // Bruno Simon MeshDefaultMaterial signature palette: warm sunlit key + cool violet-indigo shadow + terracotta bounce
+    uSunColor: { value: new THREE.Color(0xfff4e0) },
+    uShadowColor: { value: new THREE.Color(0x766aa6) },
+    uBounceColor: { value: new THREE.Color(0xeca16d) },
   };
+}
+
+/**
+ * Applies Bruno Simon MeshDefaultMaterial-inspired lighting directly onto any
+ * Three.js MeshStandardMaterial:
+ * - Soft directional core-shadow terminator wrap
+ * - Rich violet-indigo colored shadows (core + cast drop shadows)
+ * - Ground terrain upward light bounce on undersides near the ground
+ */
+export function applyBrunoSimonLighting(
+  mat: THREE.MeshStandardMaterial,
+  shared: SharedShaderUniforms,
+  options?: {
+    hasLightBounce?: boolean;
+    shadowStrength?: number;
+    bounceStrength?: number;
+  },
+): THREE.MeshStandardMaterial {
+  const hasBounce = options?.hasLightBounce ?? true;
+  const shadowStrength = options?.shadowStrength ?? 0.68;
+  const bounceStrength = hasBounce ? (options?.bounceStrength ?? 0.34) : 0.0;
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDir = shared.uSunDir;
+    shader.uniforms.uSunColor = shared.uSunColor;
+    shader.uniforms.uShadowColor = shared.uShadowColor;
+    shader.uniforms.uBounceColor = shared.uBounceColor;
+    shader.uniforms.uShadowStrength = { value: shadowStrength };
+    shader.uniforms.uBounceStrength = { value: bounceStrength };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vBsWorldPos;
+         varying vec3 vBsWorldNormal;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         vec4 bsWPos = modelMatrix * vec4(transformed, 1.0);
+         vBsWorldPos = bsWPos.xyz;
+         vBsWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform vec3 uSunDir;
+         uniform vec3 uSunColor;
+         uniform vec3 uShadowColor;
+         uniform vec3 uBounceColor;
+         uniform float uShadowStrength;
+         uniform float uBounceStrength;
+         varying vec3 vBsWorldPos;
+         varying vec3 vBsWorldNormal;`,
+      )
+      .replace(
+        '#include <tonemapping_fragment>',
+        `// Bruno Simon core shadow wrap + colored shadow tint + ground light bounce
+         vec3 bsN = normalize(vBsWorldNormal);
+         float bsNdotL = dot(bsN, normalize(uSunDir));
+         float coreShadow = smoothstep(0.32, -0.24, bsNdotL);
+
+         float directLum = dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114));
+         float expectedDirect = max(0.02, dot(diffuseColor.rgb, vec3(0.3)) * max(0.0, bsNdotL) * 0.55);
+         float castShadow = smoothstep(0.65, 0.08, directLum / expectedDirect) * smoothstep(0.02, 0.18, bsNdotL);
+         float combinedShadow = clamp(max(coreShadow, castShadow * 0.85), 0.0, 1.0);
+
+         vec3 bsShadowCol = diffuseColor.rgb * uShadowColor;
+         vec3 warmLit = outgoingLight * mix(vec3(1.0), uSunColor, 0.42);
+         outgoingLight = mix(warmLit, mix(outgoingLight, bsShadowCol, 0.78), combinedShadow * uShadowStrength);
+
+         if (uBounceStrength > 0.001) {
+           float bOrient = smoothstep(-0.18, 0.75, -bsN.y);
+           float bDist = pow(clamp((18.0 - max(0.0, vBsWorldPos.y)) / 18.0, 0.0, 1.0), 2.0);
+           vec3 bounceCol = mix(uBounceColor, diffuseColor.rgb * uBounceColor * 1.25, 0.35);
+           outgoingLight = mix(outgoingLight, bounceCol, bOrient * bDist * uBounceStrength);
+         }
+         #include <tonemapping_fragment>`,
+      );
+  };
+  mat.customProgramCacheKey = () => `bruno-simon-${shadowStrength.toFixed(2)}-${bounceStrength.toFixed(2)}`;
+  return mat;
 }
 
 /**
@@ -17,7 +109,7 @@ export function createSharedShaderUniforms(): SharedShaderUniforms {
  * glowing solar disc + warm halo, and drifting procedural cirrus wisps.
  */
 export function createSkyDomeMesh(shared: SharedShaderUniforms): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(490, 32, 20);
+  const geo = new THREE.SphereGeometry(1180, 36, 22);
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: shared.uTime,
@@ -58,19 +150,18 @@ export function createSkyDomeMesh(shared: SharedShaderUniforms): THREE.Mesh {
         vec3 dir = normalize(vWorldDir);
         float h = clamp(dir.y, -0.2, 1.0);
 
-        vec3 zenithCol = vec3(0.26, 0.56, 0.92);
-        vec3 midSkyCol = vec3(0.62, 0.83, 0.98);
-        vec3 horizonCol = vec3(0.98, 0.83, 0.70);
+        vec3 zenithCol = vec3(0.24, 0.54, 0.90);
+        vec3 midSkyCol = vec3(0.60, 0.81, 0.97);
+        vec3 horizonCol = vec3(0.98, 0.82, 0.69);
 
-        vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.22, h));
+        vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.24, h));
         sky = mix(sky, zenithCol, smoothstep(0.20, 0.85, h));
 
         // Warm Bruno-Simon golden-peach horizon glow around sun azimuth
         float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-        sky += vec3(1.0, 0.72, 0.45) * pow(sunDot, 4.5) * 0.34;
+        sky += vec3(1.0, 0.72, 0.45) * pow(sunDot, 4.2) * 0.34;
         sky += vec3(1.0, 0.95, 0.84) * smoothstep(0.9965, 0.9994, sunDot) * 1.15;
 
-        // Soft drifting high-altitude cirrus bands
         if (h > 0.03) {
           vec2 uv = dir.xz / (h + 0.25) * 1.4 + vec2(uTime * 0.008, uTime * 0.004);
           float c = noise(uv * 2.2) * 0.65 + noise(uv * 4.8) * 0.35;
@@ -88,12 +179,18 @@ export function createSkyDomeMesh(shared: SharedShaderUniforms): THREE.Mesh {
 }
 
 /**
- * Enhances terrain MeshStandardMaterial with Bruno-Simon-inspired warm sunlit
- * stylized shading, world-space ground grid accents, and shoreline sand blend
- * while preserving full PBR shadows and hemisphere lighting.
+ * Continuous sculpted terrain shader with Bruno Simon warm sunlit base,
+ * cool violet-indigo core shadows on mountain slopes, multi-strata alpine rock + snow peaks,
+ * and clean metro architectural grid.
  */
-export function applyStylizedTerrainShader(mat: THREE.MeshStandardMaterial): void {
+export function applyStylizedTerrainShader(
+  mat: THREE.MeshStandardMaterial,
+  shared: SharedShaderUniforms,
+): void {
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDir = shared.uSunDir;
+    shader.uniforms.uShadowColor = shared.uShadowColor;
+
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -113,27 +210,42 @@ export function applyStylizedTerrainShader(mat: THREE.MeshStandardMaterial): voi
       .replace(
         '#include <common>',
         `#include <common>
+         uniform vec3 uSunDir;
+         uniform vec3 uShadowColor;
          varying vec3 vTerrainWorldPos;
          varying vec3 vTerrainWorldNorm;`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-         // Crisp Bruno-Simon architectural ground grid & subtle warm sunlit maquette variation
-         vec2 gridUv = abs(fract(vTerrainWorldPos.xz * 0.125 - 0.5) - 0.5) / 0.024;
+         vec2 gridUv = abs(fract(vTerrainWorldPos.xz * 0.125 - 0.5) - 0.5) / 0.022;
          float gridLine = 1.0 - min(min(gridUv.x, gridUv.y), 1.0);
-         float flatMask = smoothstep(0.88, 0.98, vTerrainWorldNorm.y) * smoothstep(-0.3, 0.2, vTerrainWorldPos.y);
-         float outerFade = 1.0 - smoothstep(130.0, 290.0, length(vTerrainWorldPos.xz));
-         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.91 + vec3(0.07, 0.04, 0.02), gridLine * flatMask * outerFade * 0.42);
+         float flatMask = smoothstep(0.90, 0.99, vTerrainWorldNorm.y) * smoothstep(-0.3, 0.2, vTerrainWorldPos.y);
+         float outerFade = 1.0 - smoothstep(300.0, 620.0, length(vTerrainWorldPos.xz));
+         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.92 + vec3(0.06, 0.03, 0.01), gridLine * flatMask * outerFade * 0.36);
 
-         // Warm sunlit elevation tint on hills + subtle cool valley grounding
-         float hillWarmth = smoothstep(1.2, 13.5, vTerrainWorldPos.y);
-         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.07, 1.02, 0.91), hillWarmth * 0.55);
-         float shoreMask = 1.0 - smoothstep(0.0, 1.2, abs(vTerrainWorldPos.y + 0.5));
-         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.96, 0.85, 0.64), shoreMask * 0.22);`,
+         // Sculpted slope & elevation strata: foothills -> granite cliff face -> alpine snow crest
+         float slopeSteep = 1.0 - smoothstep(0.52, 0.90, vTerrainWorldNorm.y);
+         float rockBand = smoothstep(10.0, 22.0, vTerrainWorldPos.y);
+         vec3 rockCol = mix(vec3(0.49, 0.41, 0.39), vec3(0.37, 0.33, 0.37), sin(vTerrainWorldPos.y * 0.45) * 0.5 + 0.5);
+         diffuseColor.rgb = mix(diffuseColor.rgb, rockCol, clamp(rockBand * 0.78 + slopeSteep * 0.58 * rockBand, 0.0, 0.92));
+
+         float snowMask = smoothstep(38.0, 54.0, vTerrainWorldPos.y) * smoothstep(0.42, 0.82, vTerrainWorldNorm.y);
+         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.96, 0.97, 1.0), snowMask * 0.92);
+
+         float shoreMask = 1.0 - smoothstep(0.0, 1.3, abs(vTerrainWorldPos.y + 0.4));
+         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.96, 0.86, 0.66), shoreMask * 0.25);`,
+      )
+      .replace(
+        '#include <tonemapping_fragment>',
+        `vec3 tNorm = normalize(vTerrainWorldNorm);
+         float tCoreShadow = smoothstep(0.28, -0.22, dot(tNorm, normalize(uSunDir)));
+         vec3 tShadowCol = diffuseColor.rgb * uShadowColor;
+         outgoingLight = mix(outgoingLight, mix(outgoingLight, tShadowCol, 0.74), tCoreShadow * 0.62);
+         #include <tonemapping_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => 'stylized-terrain-v2';
+  mat.customProgramCacheKey = () => 'stylized-terrain-v4';
 }
 
 /**
@@ -177,15 +289,13 @@ export function applyStylizedWaterShader(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-         // Turquoise shallow water near mainland boardwalk (z~118) & Harbor Island (z~238)
-         float distNorthShore = abs(vWaterWorldPos.z - 118.0);
-         float distSouthShore = abs(vWaterWorldPos.z - 238.0);
-         float nearShore = smoothstep(22.0, 2.0, min(distNorthShore, distSouthShore));
+         float distNorthShore = abs(vWaterWorldPos.z - 130.0);
+         float distSouthShore = abs(vWaterWorldPos.z - 262.0);
+         float nearShore = smoothstep(24.0, 2.0, min(distNorthShore, distSouthShore));
          vec3 deepCol = vec3(0.04, 0.44, 0.78);
          vec3 shallowCol = vec3(0.16, 0.76, 0.86);
          diffuseColor.rgb = mix(deepCol, shallowCol, nearShore);
 
-         // Sunlit wave crest highlights & animated shore foam lines
          float crest = smoothstep(0.14, 0.30, vWaveHeight);
          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.96, 1.0), crest * 0.42);
 
@@ -194,12 +304,9 @@ export function applyStylizedWaterShader(
          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.97, 0.99, 1.0), foam * 0.78);`,
       );
   };
-  mat.customProgramCacheKey = () => 'stylized-water-v1';
+  mat.customProgramCacheKey = () => 'stylized-water-v2';
 }
 
-/**
- * Glowing pulsing directional chevron boost pad shader (Bruno Simon arcade pads).
- */
 export function createBoostPadMaterial(shared: SharedShaderUniforms): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -221,29 +328,25 @@ export function createBoostPadMaterial(shared: SharedShaderUniforms): THREE.Shad
       varying vec2 vUv;
 
       void main() {
-        vec2 uv = vUv;
-        float cx = abs(uv.x - 0.5) * 2.0;
-        // Scrolling chevron V-pattern pointing along +Y UV
-        float chevCoord = fract((uv.y - cx * 0.42) * 3.0 - uTime * 2.6);
-        float chev = smoothstep(0.18, 0.32, chevCoord) * (1.0 - smoothstep(0.55, 0.72, chevCoord));
-        float edgeMask = 1.0 - smoothstep(0.75, 0.98, cx);
-        float endFade = smoothstep(0.0, 0.12, uv.y) * (1.0 - smoothstep(0.88, 1.0, uv.y));
+        vec2 p = (vUv - 0.5) * 2.0;
+        float boxDist = max(abs(p.x), abs(p.y));
+        float rad = length(p);
+        float wave = fract(rad * 2.1 - uTime * 2.2);
+        float ring = smoothstep(0.18, 0.36, wave) * (1.0 - smoothstep(0.56, 0.78, wave));
+        float coreGlow = 1.0 - smoothstep(0.0, 0.45, rad);
+        float border = smoothstep(0.84, 0.93, boxDist) * (1.0 - smoothstep(0.95, 1.0, boxDist));
+        float inside = 1.0 - smoothstep(0.94, 1.0, boxDist);
 
-        vec3 baseCol = vec3(0.06, 0.16, 0.30);
-        vec3 glowCol = mix(vec3(0.14, 0.82, 0.98), vec3(0.99, 0.82, 0.18), chev);
-        float border = smoothstep(0.82, 0.94, cx) * (1.0 - smoothstep(0.95, 1.0, cx));
-
-        vec3 col = mix(baseCol, glowCol, clamp(chev * edgeMask + border * 0.9, 0.0, 1.0));
-        float alpha = (0.55 + chev * 0.45 + border * 0.4) * endFade;
+        vec3 baseCol = vec3(0.06, 0.16, 0.32);
+        vec3 glowCol = mix(vec3(0.14, 0.85, 0.99), vec3(0.99, 0.84, 0.22), ring * 0.85 + coreGlow * 0.5);
+        vec3 col = mix(baseCol, glowCol, clamp(ring * 0.85 + coreGlow * 0.7 + border, 0.0, 1.0));
+        float alpha = (0.58 + ring * 0.38 + border * 0.4) * inside;
         gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
       }
     `,
   });
 }
 
-/**
- * Animated pulsing floor zone ring shader (entrance markers for Parking, Mall, Bridge, Bowling).
- */
 export function createZoneRingMaterial(
   colorHex: number,
   shared: SharedShaderUniforms,
@@ -284,9 +387,6 @@ export function createZoneRingMaterial(
   });
 }
 
-/**
- * Volumetric sweeping additive beam for the Harbor Island Lighthouse.
- */
 export function createLighthouseBeamMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,

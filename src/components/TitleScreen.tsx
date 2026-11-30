@@ -1,33 +1,28 @@
 import React from 'react';
 import { VEHICLE_SPECS } from '../game/rules';
-import type { VehicleId } from '../game/types';
 
 interface TitleScreenProps {
-  selectedVehicle: VehicleId;
   bestScore: number;
-  onSelectVehicle: (id: VehicleId) => void;
   onStart: () => void;
 }
 
-const VEHICLE_ORDER: VehicleId[] = ['hatch', 'muscle', 'monster'];
-
 export const TitleScreen: React.FC<TitleScreenProps> = ({
-  selectedVehicle,
   bestScore,
-  onSelectVehicle,
   onStart,
 }) => {
+  const spec = VEHICLE_SPECS.hatch;
+
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between p-6 md:p-10 pointer-events-none">
-      {/* Left/Top Editorial Title Lockup & Vehicle Selector over negative space */}
+      {/* Left/Top Editorial Title Lockup & Flagship Vehicle Card over negative space */}
       <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-6">
         <div
-          className="pointer-events-auto max-w-lg rounded-2xl p-6 border-2 border-slate-900/90 shadow-[0_12px_32px_rgba(15,23,42,0.45)]"
+          className="pointer-events-auto max-w-md rounded-2xl p-6 border-2 border-slate-900/90 shadow-[0_12px_32px_rgba(15,23,42,0.45)]"
           style={{ backgroundColor: 'rgba(15, 23, 42, 0.86)' }}
         >
           {/* Bespoke inline SVG Title Lockup */}
           <svg
-            viewBox="0 0 360 88"
+            viewBox="0 0 380 88"
             className="w-full h-auto mb-3"
             aria-label="SMASH CITY"
             role="img"
@@ -71,62 +66,44 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               fill="#93c5fd"
               fontFamily="'Noto Sans KR', sans-serif"
               fontWeight="700"
-              fontSize="14"
-              letterSpacing="1.5"
+              fontSize="12.5"
+              letterSpacing="0.4"
             >
-              LOW-POLY 오픈월드 카 시뮬레이터
+              오픈월드 시티 드라이빙 &amp; 스매시 시뮬레이터
             </text>
           </svg>
 
-          {/* Vehicle Selection */}
-          <div className="mb-4">
-            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-slate-300 mb-2">
-              <span>차량 선택 (CHOOSE RIDE)</span>
+          {/* Single Flagship Vehicle Card */}
+          <div className="mb-4 rounded-xl p-3.5 border border-slate-700/90 bg-slate-900/75">
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center gap-2">
+                <span
+                  className="inline-block w-3.5 h-3.5 rounded-sm border border-white/40"
+                  style={{ backgroundColor: `#${spec.color.toString(16).padStart(6, '0')}` }}
+                />
+                <span className="text-sm font-black text-white">{spec.koreanName}</span>
+              </div>
               {bestScore > 0 && (
-                <span className="text-amber-300 font-bold tabular-nums">
+                <span className="text-xs text-amber-300 font-bold tabular-nums">
                   최고 기록 {bestScore.toLocaleString()}
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              {VEHICLE_ORDER.map((vid) => {
-                const spec = VEHICLE_SPECS[vid];
-                const active = selectedVehicle === vid;
-                return (
-                  <button
-                    key={vid}
-                    type="button"
-                    onClick={() => onSelectVehicle(vid)}
-                    className={`text-left rounded-xl p-2.5 border-2 transition-transform cursor-pointer ${
-                      active
-                        ? 'border-amber-400 bg-slate-800 scale-[1.03]'
-                        : 'border-slate-700 bg-slate-900/75 hover:border-slate-500'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 mb-1">
-                      <span
-                        className="inline-block w-3 h-3 rounded-sm border border-white/40"
-                        style={{ backgroundColor: `#${spec.color.toString(16).padStart(6, '0')}` }}
-                      />
-                      <span className="text-xs font-bold text-white truncate">{spec.koreanName}</span>
-                    </div>
-                    <div className="space-y-1 mt-1.5 text-[10px] text-slate-300">
-                      <div className="flex items-center justify-between">
-                        <span>속도</span>
-                        <span className="text-amber-300 font-bold">{'■'.repeat(spec.speedRating)}{'□'.repeat(5 - spec.speedRating)}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span>파괴</span>
-                        <span className="text-orange-400 font-bold">{'■'.repeat(spec.powerRating)}{'□'.repeat(5 - spec.powerRating)}</span>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
+            <p className="text-xs text-slate-300 mb-2.5">{spec.tagline}</p>
+            <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-300">
+              <div className="flex items-center justify-between bg-slate-800/80 rounded-lg px-2 py-1">
+                <span>최고속도</span>
+                <span className="text-amber-300 font-bold tabular-nums">{spec.maxSpeedKmh}</span>
+              </div>
+              <div className="flex items-center justify-between bg-slate-800/80 rounded-lg px-2 py-1">
+                <span>파괴배율</span>
+                <span className="text-orange-400 font-bold tabular-nums">x{spec.smashMultiplier.toFixed(1)}</span>
+              </div>
+              <div className="flex items-center justify-between bg-slate-800/80 rounded-lg px-2 py-1">
+                <span>드리프트</span>
+                <span className="text-sky-300 font-bold">{'■'.repeat(spec.driftRating)}</span>
+              </div>
             </div>
-            <p className="mt-2 text-xs text-slate-300">
-              {VEHICLE_SPECS[selectedVehicle].tagline}
-            </p>
           </div>
 
           {/* Primary Start CTA */}

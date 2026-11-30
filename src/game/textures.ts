@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 
-function configureColorTexture(tex: THREE.CanvasTexture, anisotropy: number, repeatX = 1, repeatY = 1): THREE.CanvasTexture {
+export type ArchitecturalStyle = 'curtain_wall' | 'art_deco' | 'masonry' | 'residential' | 'industrial';
+
+function configureColorTexture(
+  tex: THREE.CanvasTexture,
+  anisotropy: number,
+  repeatX = 1,
+  repeatY = 1,
+): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -15,27 +22,19 @@ export function createAsphaltTexture(anisotropy: number): THREE.CanvasTexture {
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#333842';
+  ctx.fillStyle = '#363c46';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Subtle dual tire-track darkening
-  ctx.fillStyle = 'rgba(20, 24, 30, 0.22)';
-  ctx.fillRect(36, 0, 44, 256);
-  ctx.fillRect(176, 0, 44, 256);
-
-  for (let i = 0; i < 2400; i++) {
+  // Fine mineral aggregate speckle without distracting tile bands
+  for (let i = 0; i < 3600; i++) {
     const x = Math.random() * 256;
     const y = Math.random() * 256;
-    const shade = 44 + Math.floor(Math.random() * 26);
-    ctx.fillStyle = `rgb(${shade},${shade + 3},${shade + 8})`;
+    const shade = 48 + Math.floor(Math.random() * 20);
+    ctx.fillStyle = `rgb(${shade},${shade + 3},${shade + 7})`;
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Subtle asphalt expansion seam
-  ctx.fillStyle = 'rgba(24, 28, 34, 0.45)';
-  ctx.fillRect(0, 126, 256, 2);
-
-  return configureColorTexture(new THREE.CanvasTexture(canvas), anisotropy, 16, 16);
+  return configureColorTexture(new THREE.CanvasTexture(canvas), anisotropy, 12, 12);
 }
 
 export function createBuildingFacadeTexture(
@@ -44,64 +43,214 @@ export function createBuildingFacadeTexture(
   anisotropy: number,
   repeatX = 2,
   repeatY = 3,
+  style: ArchitecturalStyle = 'curtain_wall',
 ): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = 512;
+  canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = wallHex;
-  ctx.fillRect(0, 0, 256, 256);
 
-  // Architectural concrete panel seams
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
-  ctx.lineWidth = 2;
-  for (let y = 0; y < 256; y += 64) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(256, y);
-    ctx.stroke();
-  }
+  if (style === 'curtain_wall') {
+    // Sleek modern glass skyscraper curtain-wall with dark aluminum mullions & spandrel bands
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(0, 0, 512, 512);
 
-  // Window bays (4x4 grid per tile) with glass gradient & occasional warm interior light
-  const cols = 4;
-  const rows = 4;
-  const padX = 12;
-  const padY = 12;
-  const cellW = 256 / cols;
-  const cellH = 256 / rows;
+    const cols = 6;
+    const rows = 6;
+    const cellW = 512 / cols;
+    const cellH = 512 / rows;
 
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const wx = c * cellW + padX * 0.5;
-      const wy = r * cellH + padY * 0.5;
-      const ww = cellW - padX;
-      const wh = cellH - padY;
+    for (let r = 0; r < rows; r++) {
+      // Horizontal floor spandrel beam
+      ctx.fillStyle = wallHex;
+      ctx.fillRect(0, r * cellH, 512, cellH * 0.24);
+      ctx.fillStyle = 'rgba(15,23,42,0.28)';
+      ctx.fillRect(0, r * cellH + cellH * 0.22, 512, 3);
 
-      // Dark window frame
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+      for (let c = 0; c < cols; c++) {
+        const wx = c * cellW + 5;
+        const wy = r * cellH + cellH * 0.26;
+        const ww = cellW - 10;
+        const wh = cellH * 0.70;
 
-      // Lit vs sky-reflective window pane
-      const isWarmLit = ((r * 7 + c * 13) % 5) === 0;
-      const grad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
-      if (isWarmLit) {
-        grad.addColorStop(0, '#fef08a');
-        grad.addColorStop(1, '#f59e0b');
-      } else {
-        grad.addColorStop(0, '#e0f2fe');
-        grad.addColorStop(1, windowHex);
+        const lit = ((r * 11 + c * 7) % 7) === 0;
+        const g = ctx.createLinearGradient(wx, wy, wx + ww * 0.3, wy + wh);
+        if (lit) {
+          g.addColorStop(0, '#fef3c7');
+          g.addColorStop(1, '#fbbf24');
+        } else {
+          g.addColorStop(0, '#bae6fd');
+          g.addColorStop(0.55, windowHex);
+          g.addColorStop(1, '#1e3a5f');
+        }
+        ctx.fillStyle = g;
+        ctx.fillRect(wx, wy, ww, wh);
+
+        // Subtle interior venetian blind horizontal lines
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fillRect(wx, wy, ww, wh * 0.22);
+        // Diagonal sky reflection sheen
+        ctx.fillStyle = 'rgba(255,255,255,0.18)';
+        ctx.beginPath();
+        ctx.moveTo(wx, wy);
+        ctx.lineTo(wx + ww * 0.65, wy);
+        ctx.lineTo(wx, wy + wh * 0.65);
+        ctx.closePath();
+        ctx.fill();
       }
-      ctx.fillStyle = grad;
-      ctx.fillRect(wx, wy, ww, wh);
+    }
+  } else if (style === 'art_deco') {
+    // Classic stepped Art Deco limestone/terracotta piers with recessed vertical window bays
+    ctx.fillStyle = wallHex;
+    ctx.fillRect(0, 0, 512, 512);
 
-      // Diagonal glass highlight glint
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+    const cols = 4;
+    const rows = 5;
+    const cellW = 512 / cols;
+    const cellH = 512 / rows;
+
+    // Vertical stone pilasters between bays
+    for (let c = 0; c < cols; c++) {
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(c * cellW + 2, 0, 8, 512);
+      ctx.fillStyle = 'rgba(15,23,42,0.16)';
+      ctx.fillRect((c + 1) * cellW - 10, 0, 8, 512);
+    }
+
+    for (let r = 0; r < rows; r++) {
+      // Ornamental horizontal spandrel frieze
+      ctx.fillStyle = 'rgba(15,23,42,0.22)';
+      ctx.fillRect(0, r * cellH, 512, 6);
+      for (let c = 0; c < cols; c++) {
+        const bx = c * cellW + 18;
+        const by = r * cellH + 14;
+        const bw = cellW - 36;
+        const bh = cellH - 22;
+
+        // Recessed stone frame & bronze mullion
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(bx - 3, by - 3, bw + 6, bh + 6);
+
+        // Twin paired vertical windows
+        const paneW = (bw - 6) * 0.5;
+        for (let p = 0; p < 2; p++) {
+          const px = bx + p * (paneW + 6);
+          const lit = ((r * 5 + c * 9 + p) % 6) === 0;
+          const grad = ctx.createLinearGradient(px, by, px, by + bh);
+          grad.addColorStop(0, lit ? '#fef08a' : '#cbd5e1');
+          grad.addColorStop(1, lit ? '#f59e0b' : windowHex);
+          ctx.fillStyle = grad;
+          ctx.fillRect(px, by, paneW, bh);
+        }
+      }
+    }
+  } else if (style === 'masonry') {
+    // Architectural brick/sandstone facade with window sills, lintels & mullion crosses
+    ctx.fillStyle = wallHex;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle stone/brick coursing lines
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.1)';
+    ctx.lineWidth = 2;
+    for (let y = 0; y < 512; y += 16) {
       ctx.beginPath();
-      ctx.moveTo(wx, wy);
-      ctx.lineTo(wx + ww * 0.55, wy);
-      ctx.lineTo(wx, wy + wh * 0.55);
-      ctx.closePath();
-      ctx.fill();
+      ctx.moveTo(0, y);
+      ctx.lineTo(512, y);
+      ctx.stroke();
+    }
+
+    const cols = 4;
+    const rows = 4;
+    const cellW = 512 / cols;
+    const cellH = 512 / rows;
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const wx = c * cellW + 24;
+        const wy = r * cellH + 22;
+        const ww = cellW - 48;
+        const wh = cellH - 42;
+
+        // Stone lintel & sill
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(wx - 6, wy - 8, ww + 12, 8);
+        ctx.fillRect(wx - 6, wy + wh, ww + 12, 7);
+
+        // Dark outer casement
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(wx - 2, wy, ww + 4, wh);
+
+        const lit = ((r * 3 + c * 7) % 5) === 0;
+        const grad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+        grad.addColorStop(0, lit ? '#fef3c7' : '#dbeafe');
+        grad.addColorStop(1, lit ? '#d97706' : windowHex);
+        ctx.fillStyle = grad;
+        ctx.fillRect(wx, wy, ww, wh);
+
+        // Cross-bar window muntins
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(wx + ww * 0.5 - 2, wy, 4, wh);
+        ctx.fillRect(wx, wy + wh * 0.48, ww, 4);
+      }
+    }
+  } else if (style === 'residential') {
+    // Modern mixed-use residential facade with wide balcony glazing & warm louvers
+    ctx.fillStyle = wallHex;
+    ctx.fillRect(0, 0, 512, 512);
+
+    const cols = 3;
+    const rows = 4;
+    const cellW = 512 / cols;
+    const cellH = 512 / rows;
+
+    for (let r = 0; r < rows; r++) {
+      // Horizontal floor slab line
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(0, (r + 1) * cellH - 10, 512, 10);
+      ctx.fillStyle = 'rgba(15,23,42,0.18)';
+      ctx.fillRect(0, (r + 1) * cellH - 12, 512, 2);
+
+      for (let c = 0; c < cols; c++) {
+        const wx = c * cellW + 18;
+        const wy = r * cellH + 16;
+        const ww = cellW - 36;
+        const wh = cellH - 34;
+
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+        const lit = ((r * 7 + c * 5) % 4) === 0;
+        ctx.fillStyle = lit ? '#fde68a' : windowHex;
+        ctx.fillRect(wx, wy, ww, wh);
+
+        // Sliding door divider & glass balcony rail
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(wx + ww * 0.5 - 2, wy, 4, wh);
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.45)';
+        ctx.fillRect(wx - 4, wy + wh * 0.62, ww + 8, wh * 0.38);
+      }
+    }
+  } else {
+    // Industrial corrugated steel warehouse siding with clerestory top windows
+    ctx.fillStyle = wallHex;
+    ctx.fillRect(0, 0, 512, 512);
+
+    for (let x = 0; x < 512; x += 16) {
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(x, 0, 6, 512);
+      ctx.fillStyle = 'rgba(15,23,42,0.16)';
+      ctx.fillRect(x + 8, 0, 6, 512);
+    }
+    // Horizontal steel girts
+    ctx.fillStyle = 'rgba(15,23,42,0.28)';
+    for (let y = 128; y < 512; y += 128) {
+      ctx.fillRect(0, y, 512, 8);
+    }
+    // Clerestory ribbon windows along top bay
+    for (let c = 0; c < 4; c++) {
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(c * 128 + 14, 34, 100, 44);
+      ctx.fillStyle = '#93c5fd';
+      ctx.fillRect(c * 128 + 18, 38, 92, 36);
     }
   }
 
@@ -116,12 +265,10 @@ export function createRampChevronTexture(anisotropy: number): THREE.CanvasTextur
   ctx.fillStyle = '#5c6470';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Side safety stripes
   ctx.fillStyle = '#facc15';
   ctx.fillRect(10, 0, 10, 256);
   ctx.fillRect(236, 0, 10, 256);
 
-  // Bright directional chevrons pointing forward along ramp
   ctx.strokeStyle = '#fde047';
   ctx.lineWidth = 14;
   ctx.lineCap = 'round';
@@ -141,12 +288,11 @@ export function createSidewalkTexture(anisotropy: number): THREE.CanvasTexture {
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#cbd5e1';
+  ctx.fillStyle = '#d3dbe5';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Paving tile grid
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#aeb9c7';
+  ctx.lineWidth = 2;
   for (let p = 0; p <= 256; p += 64) {
     ctx.beginPath();
     ctx.moveTo(p, 0);
@@ -157,12 +303,11 @@ export function createSidewalkTexture(anisotropy: number): THREE.CanvasTexture {
     ctx.lineTo(256, p);
     ctx.stroke();
   }
-  // Subtle paving speckle
-  for (let i = 0; i < 400; i++) {
-    ctx.fillStyle = Math.random() > 0.5 ? '#e2e8f0' : '#b4c0cf';
+  for (let i = 0; i < 360; i++) {
+    ctx.fillStyle = Math.random() > 0.5 ? '#e2e8f0' : '#bcc6d4';
     ctx.fillRect(Math.random() * 254, Math.random() * 254, 2, 2);
   }
-  return configureColorTexture(new THREE.CanvasTexture(canvas), anisotropy, 12, 12);
+  return configureColorTexture(new THREE.CanvasTexture(canvas), anisotropy, 10, 10);
 }
 
 export function createCourtTexture(anisotropy: number): THREE.CanvasTexture {
@@ -170,13 +315,11 @@ export function createCourtTexture(anisotropy: number): THREE.CanvasTexture {
   canvas.width = 512;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
-  // Terracotta court surface with blue painted keys
   ctx.fillStyle = '#c2593f';
   ctx.fillRect(0, 0, 512, 256);
   ctx.strokeStyle = '#f8fafc';
   ctx.lineWidth = 6;
   ctx.strokeRect(12, 12, 488, 232);
-  // Center circle + half-court line
   ctx.beginPath();
   ctx.moveTo(256, 12);
   ctx.lineTo(256, 244);
@@ -184,36 +327,12 @@ export function createCourtTexture(anisotropy: number): THREE.CanvasTexture {
   ctx.beginPath();
   ctx.arc(256, 128, 36, 0, Math.PI * 2);
   ctx.stroke();
-  // Keys
   ctx.fillStyle = '#1d4ed8';
   ctx.fillRect(12, 82, 86, 92);
   ctx.fillRect(414, 82, 86, 92);
   ctx.strokeRect(12, 82, 86, 92);
   ctx.strokeRect(414, 82, 86, 92);
   return configureColorTexture(new THREE.CanvasTexture(canvas), anisotropy, 1, 1);
-}
-
-export function createGrassTexture(anisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#62b356';
-  ctx.fillRect(0, 0, 256, 256);
-
-  ctx.fillStyle = '#57a64b';
-  for (let y = 0; y < 256; y += 32) {
-    for (let x = 0; x < 256; x += 32) {
-      if (((x + y) / 32) % 2 === 0) {
-        ctx.fillRect(x, y, 32, 32);
-      }
-    }
-  }
-  for (let i = 0; i < 240; i++) {
-    ctx.fillStyle = Math.random() > 0.5 ? '#74c668' : '#4f9943';
-    ctx.fillRect(Math.random() * 250, Math.random() * 250, 4, 4);
-  }
-  return configureColorTexture(new THREE.CanvasTexture(canvas), anisotropy, 16, 16);
 }
 
 export function createMallTileTexture(anisotropy: number): THREE.CanvasTexture {
@@ -268,7 +387,13 @@ export function createParkingFloorTexture(anisotropy: number): THREE.CanvasTextu
   return configureColorTexture(new THREE.CanvasTexture(canvas), anisotropy, 6, 4);
 }
 
-export function createSignTexture(text: string, bg: string, fg: string, accent: string, anisotropy: number): THREE.CanvasTexture {
+export function createSignTexture(
+  text: string,
+  bg: string,
+  fg: string,
+  accent: string,
+  anisotropy: number,
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 128;

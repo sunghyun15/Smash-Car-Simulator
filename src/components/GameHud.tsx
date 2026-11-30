@@ -34,7 +34,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 }) => {
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Draw crisp minimap synced to expanded 680m open-world city, Harbor Island & traffic
+  // Draw crisp minimap synced to expanded 1,440m open-world city, Harbor Island & 14 traffic cars
   useEffect(() => {
     let raf = 0;
     const renderMap = () => {
@@ -44,13 +44,17 @@ export const GameHud: React.FC<GameHudProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const size = 128;
-          const worldSpan = 680; // -340..+340 covering WORLD_PLAYABLE_RADIUS = 310 + Harbor Island
+          const worldSpan = 1440; // -720..+720 covering WORLD_PLAYABLE_RADIUS = 680 + outer rim
           const toPx = (wx: number) => ((wx + worldSpan / 2) / worldSpan) * size;
           const toLen = (len: number) => (len / worldSpan) * size;
 
           ctx.clearRect(0, 0, size, size);
-          ctx.fillStyle = '#334155';
+          // Outer mountain rim border backdrop
+          ctx.fillStyle = '#475569';
           ctx.fillRect(0, 0, size, size);
+          // Inner playable terrain basin
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(toPx(-640), toPx(-640), toLen(1280), toLen(1280));
 
           // Zones (water, hills, Central Park base layer)
           for (const r of minimapRects) {
@@ -68,19 +72,29 @@ export const GameHud: React.FC<GameHudProps> = ({
           // Road Network matching world.ts
           ctx.fillStyle = '#1e293b';
           const roadMid = toPx(0);
-          // Central E-W Blvd (x: -275..275) & Central N-S Blvd (z: -265..114)
-          ctx.fillRect(toPx(-275), roadMid - 2, toLen(550), 4);
-          ctx.fillRect(roadMid - 2, toPx(-265), 4, toLen(379));
+          // Central E-W Grand Highway (x: -636..636) & Central N-S Blvd (z: -636..112)
+          ctx.fillRect(toPx(-636), roadMid - 1.5, toLen(1272), 3);
+          ctx.fillRect(roadMid - 1.5, toPx(-636), 3, toLen(748));
 
-          // E-W avenues: z = -195, -95, 95, Harbor Island z = 252
-          ctx.fillRect(toPx(-205), toPx(-195) - 1.5, toLen(410), 3);
-          ctx.fillRect(toPx(-205), toPx(-95) - 1.5, toLen(410), 3);
-          ctx.fillRect(toPx(-205), toPx(95) - 1.5, toLen(410), 3);
-          ctx.fillRect(toPx(-95), toPx(252) - 1.5, toLen(190), 3);
+          // E-W Highways: z = -540, -320, -120, 112
+          ctx.fillRect(toPx(-584), toPx(-540) - 1, toLen(1168), 2);
+          ctx.fillRect(toPx(-604), toPx(-320) - 1, toLen(1208), 2);
+          ctx.fillRect(toPx(-604), toPx(-120) - 1, toLen(1208), 2);
+          ctx.fillRect(toPx(-604), toPx(112) - 1, toLen(1208), 2);
 
-          // N-S corridors: x = -195, -95, 95, 195 (z: -195..95)
-          for (const xRoad of [-195, -95, 95, 195]) {
-            ctx.fillRect(toPx(xRoad) - 1.5, toPx(-195), 3, toLen(290));
+          // Harbor Island E-W & N-S avenues
+          ctx.fillRect(toPx(-445), toPx(285) - 1, toLen(890), 2);
+          ctx.fillRect(toPx(-445), toPx(480) - 1, toLen(890), 2);
+          ctx.fillRect(roadMid - 1.2, toPx(285), 2.4, toLen(297));
+          ctx.fillRect(toPx(-240) - 1, toPx(285), 2, toLen(265));
+          ctx.fillRect(toPx(240) - 1, toPx(285), 2, toLen(265));
+
+          // Mainland N-S corridors: x = -540, -320, -120, 120, 320, 540
+          for (const xRoad of [-120, 120]) {
+            ctx.fillRect(toPx(xRoad) - 1, toPx(-604), 2, toLen(716));
+          }
+          for (const xRoad of [-540, -320, 320, 540]) {
+            ctx.fillRect(toPx(xRoad) - 1, toPx(-540), 2, toLen(652));
           }
 
           // Grand Harbor Bridge & Solid / Enterable Buildings on top of roads

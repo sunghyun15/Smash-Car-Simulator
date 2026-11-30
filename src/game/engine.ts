@@ -3,12 +3,21 @@ import * as CANNON from 'cannon-es';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   applySmashScore,
+  bridgeDeckHeightAt,
   CAMERA_OFFSETS,
   clampVehicleAboveGround,
+  COLLISION_GROUPS,
+  computeAntiRollCorrection,
+  computeBoostDirection,
   computeCeilingCameraClearance,
+  computeLateralGripVelocity,
+  computeMidAirUprightAngularVelocity,
+  computeSelfRightingHopImpulse,
   getCityZoneName,
+  getPropSmashMinSpeedKmh,
   groundHeightAt,
   isPointInsideBox,
+  preserveCollisionMomentum,
   resolveSolidBuildingOverlap,
   segmentBoxHitFraction,
   shouldSkipDeckOcclusion,
@@ -104,7 +113,7 @@ export function mountCitySimulation(
   });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.02;
   renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
   renderer.shadowMap.enabled = !isSoftwareGl;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -121,26 +130,26 @@ export function mountCitySimulation(
   const scene = new THREE.Scene();
   const skyColor = new THREE.Color(0xf6d4b8);
   scene.background = skyColor;
-  scene.fog = new THREE.Fog(0xf6d4b8, 190, 480);
+  scene.fog = new THREE.Fog(0xf7c9a8, 420, 1180);
 
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
   pmremGenerator.dispose();
 
-  const camera = new THREE.PerspectiveCamera(CAMERA_OFFSETS.chase.fov, initW / initH, 0.5, 580);
+  const camera = new THREE.PerspectiveCamera(CAMERA_OFFSETS.chase.fov, initW / initH, 0.5, 1200);
   camera.position.set(0, 5.2, 16);
   camera.lookAt(0, 1.5, 0);
 
-  const hemiLight = new THREE.HemisphereLight(0xa2d6ff, 0xe08256, 1.06);
+  const hemiLight = new THREE.HemisphereLight(0x8ec8ff, 0xe89c68, 0.95);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xfff1d6, 2.35);
-  sunLight.position.set(55, 84, 42);
+  const sunLight = new THREE.DirectionalLight(0xfff3de, 1.95);
+  sunLight.position.set(64, 92, 48);
   sunLight.castShadow = !isSoftwareGl;
   sunLight.shadow.mapSize.width = 2048;
   sunLight.shadow.mapSize.height = 2048;
   sunLight.shadow.camera.near = 10;
-  sunLight.shadow.camera.far = 240;
+  sunLight.shadow.camera.far = 260;
   const shadowSpan = 72;
   sunLight.shadow.camera.left = -shadowSpan;
   sunLight.shadow.camera.right = shadowSpan;
@@ -152,7 +161,7 @@ export function mountCitySimulation(
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  const rimLight = new THREE.DirectionalLight(0x8be0ff, 0.55);
+  const rimLight = new THREE.DirectionalLight(0x8be0ff, 0.42);
   rimLight.position.set(-55, 36, -45);
   scene.add(rimLight);
 
@@ -255,6 +264,9 @@ export function mountCitySimulation(
   let camAnchorY = 1.4;
   let camSmoothSpeed = 0;
   let camPullFraction = 1.0;
+  let toyOrAiImpactThisFrame = false;
+  let stuckFlippedTimer = 0;
+  let recoveringFlipTimer = 0;
 
   let playerVisual = createPlayerCarVisual(VEHICLE_SPECS[currentVehicleId], shadowTex);
   let chassisBody!: CANNON.Body;
@@ -277,6 +289,8 @@ export function mountCitySimulation(
     }
 
     currentVehicleId = vehicleId;
+    stuckFlippedTimer = 0;
+    recoveringFlipTimer = 0;
     const spec = VEHICLE_SPECS[vehicleId];
     playerVisual = createPlayerCarVisual(spec, shadowTex);
     scene.add(playerVisual.group);
@@ -287,7 +301,9 @@ export function mountCitySimulation(
       mass: spec.mass,
       material: carMat,
       linearDamping: 0.05,
-      angularDamping: 0.34,
+      angularDamping: 0.48,
+      collisionFilterGroup: COLLISION_GROUPS.CAR,
+      collisionFilterMask: -1,
     });
     chassisBody.addShape(new CANNON.Box(new CANNON.Vec3(cw / 2, ch / 2, cl / 2)), new CANNON.Vec3(0, 0.06, 0));
     chassisBody.addShape(
@@ -299,10 +315,14 @@ export function mountCitySimulation(
       chassisBody.position.set(savedPos[0], savedPos[1], savedPos[2]);
       chassisBody.quaternion.set(savedQuat[0], savedQuat[1], savedQuat[2], savedQuat[3]);
     } else {
-      chassisBody.position.set(0, 1.4, 8);
+      chassisBody.position.set(0, 0.95, 8);
       chassisBody.quaternion.setFromEuler(0, Math.PI, 0);
       camYaw = Math.PI;
     }
+    chassisBody.previousPosition.copy(chassisBody.position);
+    chassisBody.interpolatedPosition.copy(chassisBody.position);
+    chassisBody.previousQuaternion.copy(chassisBody.quaternion);
+    chassisBody.interpolatedQuaternion.copy(chassisBody.quaternion);
     chassisBody.updateAABB();
     world.addBody(chassisBody);
 
@@ -318,11 +338,11 @@ export function mountCitySimulation(
       directionLocal: new CANNON.Vec3(0, -1, 0),
       suspensionStiffness: spec.suspensionStiffness,
       suspensionRestLength: spec.suspensionRestLength + 0.04,
-      frictionSlip: 3.1,
-      dampingRelaxation: 4.4,
-      dampingCompression: 5.4,
-      maxSuspensionForce: 110000,
-      rollInfluence: 0.045,
+      frictionSlip: 6.2,
+      dampingRelaxation: 4.8,
+      dampingCompression: 6.0,
+      maxSuspensionForce: 120000,
+      rollInfluence: 0.005,
       axleLocal: new CANNON.Vec3(-1, 0, 0),
       chassisConnectionPointLocal: new CANNON.Vec3(),
       maxSuspensionTravel: 0.28,
@@ -330,7 +350,7 @@ export function mountCitySimulation(
       useCustomSlidingRotationalSpeed: true,
     };
 
-    const trackW = cw * 0.48;
+    const trackW = cw * 0.52;
     const wheelZ = cl * 0.34;
     const wheelY = 0.0;
 
@@ -353,29 +373,34 @@ export function mountCitySimulation(
 
       const prop = bodyIdToProp.get(other.id);
       if (prop && !prop.smashed) {
+        if (prop.isPhysicsToy) toyOrAiImpactThisFrame = true;
         const carSpd = Math.hypot(chassisBody.velocity.x, chassisBody.velocity.z);
-        if (relVel > 1.2 || carSpd > 2.0) {
+        const impactKmh = Math.max(relVel, carSpd) * 3.6;
+        if (impactKmh >= getPropSmashMinSpeedKmh(prop.kind)) {
           handlePropSmash(prop, Math.max(relVel, carSpd));
           return;
         }
       }
 
       const aiCar = bodyIdToAiCar.get(other.id);
-      if (aiCar && relVel > 4.5) {
-        const specCur = VEHICLE_SPECS[currentVehicleId];
-        const carSpd = Math.hypot(chassisBody.velocity.x, chassisBody.velocity.z);
-        const launchPower = Math.max(relVel, carSpd) * (specCur.mass / 720);
+      if (aiCar) {
+        toyOrAiImpactThisFrame = true;
+        if (relVel > 4.5) {
+          const specCur = VEHICLE_SPECS[currentVehicleId];
+          const carSpd = Math.hypot(chassisBody.velocity.x, chassisBody.velocity.z);
+          const launchPower = Math.max(relVel, carSpd) * (specCur.mass / 720);
 
-        trauma = Math.min(1, trauma + Math.min(0.6, launchPower * 0.025));
-        soundEngine.playSmash(Math.min(1.6, launchPower * 0.08));
-        particles.spawnBurst(other.position.x, other.position.y + 0.7, other.position.z, 12, 0xfbbf24, {
-          speed: 9,
-          upward: 6,
-          scale: 1.2,
-        });
+          trauma = Math.min(1, trauma + Math.min(0.6, launchPower * 0.025));
+          soundEngine.playSmash(Math.min(1.6, launchPower * 0.08));
+          particles.spawnBurst(other.position.x, other.position.y + 0.7, other.position.z, 12, 0xfbbf24, {
+            speed: 9,
+            upward: 6,
+            scale: 1.2,
+          });
 
-        if (launchPower > 11 && aiCar.launchedTimer <= 0) {
-          launchAiCar(aiCar, launchPower);
+          if (launchPower > 10 && aiCar.launchedTimer <= 0) {
+            launchAiCar(aiCar, launchPower);
+          }
         }
       }
     });
@@ -412,7 +437,6 @@ export function mountCitySimulation(
     brickWall: '벽돌 벽 돌파!',
     gasCanopy: '주유소 캐노피 폭파!',
     containerStack: '컨테이너 붕괴!',
-    statue: '기념 동상 파괴!',
   };
 
   const handlePropSmash = (prop: DestructibleProp, impactSpeed: number) => {
@@ -552,7 +576,15 @@ export function mountCitySimulation(
   };
 
   const launchAiCar = (ai: AiVehicle, power: number) => {
-    ai.launchedTimer = 3.0;
+    ai.launchedTimer = 3.2;
+    ai.body.type = CANNON.Body.DYNAMIC;
+    ai.body.mass = 680;
+    ai.body.updateMassProperties();
+    ai.body.collisionResponse = true;
+    ai.body.collisionFilterMask =
+      COLLISION_GROUPS.GROUND | COLLISION_GROUPS.CAR | COLLISION_GROUPS.TOY | COLLISION_GROUPS.AI;
+    ai.body.wakeUp();
+
     const dx = ai.body.position.x - chassisBody.position.x;
     const dz = ai.body.position.z - chassisBody.position.z;
     const len = Math.hypot(dx, dz) || 1;
@@ -584,23 +616,51 @@ export function mountCitySimulation(
   };
 
   // ============================================================
-  // 5. CIVILIAN TRAFFIC VEHICLES (Police Removed!)
+  // 5. MULTI-LOOP CIVILIAN TRAFFIC VEHICLES (Police Removed!)
   // ============================================================
-  const spawnAiVehicle = (x: number, z: number, rotY = 0) => {
-    const colors = [0xfacc15, 0x38bdf8, 0xf43f5e, 0xa855f7, 0x10b981, 0xf97316];
+  const getPropCollisionMask = (isPhysicsToy: boolean | undefined) =>
+    isPhysicsToy
+      ? COLLISION_GROUPS.GROUND | COLLISION_GROUPS.CAR | COLLISION_GROUPS.PROP | COLLISION_GROUPS.TOY | COLLISION_GROUPS.AI
+      : COLLISION_GROUPS.GROUND | COLLISION_GROUPS.PROP | COLLISION_GROUPS.TOY;
+
+  const trafficSurfaceY = (x: number, z: number) =>
+    Math.abs(x) < 12 && z >= 122 && z <= 275 ? bridgeDeckHeightAt(z) : groundHeightAt(x, z);
+
+  const spawnAiVehicle = (loopIdx: number, waypointIdx: number) => {
+    const loops = worldData.trafficLoops;
+    const safeLoopIdx = ((loopIdx % loops.length) + loops.length) % loops.length;
+    const loop = loops[safeLoopIdx];
+    const safeWp = ((waypointIdx % loop.length) + loop.length) % loop.length;
+    const nextWp = (safeWp + 1) % loop.length;
+    const [x0, z0] = loop[safeWp];
+    const [x1, z1] = loop[nextWp];
+    const x = x0 + (x1 - x0) * 0.35;
+    const z = z0 + (z1 - z0) * 0.35;
+    const rotY = Math.atan2(x1 - x0, z1 - z0);
+
+    const colors = [0xfacc15, 0x38bdf8, 0xf43f5e, 0xa855f7, 0x10b981, 0xf97316, 0xf472b6, 0x2dd4bf];
     const visual = createAiCarVisual('civilian', shadowTex, colors[nextAiId % colors.length]);
     scene.add(visual.group);
 
+    // Kinematic cruising eliminates ground-mesh collision jitter completely; switches to Dynamic upon player crash!
     const body = new CANNON.Body({
-      mass: 740,
+      mass: 0,
+      type: CANNON.Body.KINEMATIC,
       material: carMat,
-      linearDamping: 0.24,
-      angularDamping: 0.45,
+      linearDamping: 0.22,
+      angularDamping: 0.48,
+      collisionResponse: false,
+      collisionFilterGroup: COLLISION_GROUPS.AI,
+      collisionFilterMask: COLLISION_GROUPS.CAR | COLLISION_GROUPS.TOY,
       shape: new CANNON.Box(new CANNON.Vec3(0.92, 0.52, 1.9)),
     });
-    const y = groundHeightAt(x, z) + 0.85;
+    const y = trafficSurfaceY(x, z) + 0.52;
     body.position.set(x, y, z);
     body.quaternion.setFromEuler(0, rotY, 0);
+    body.previousPosition.copy(body.position);
+    body.interpolatedPosition.copy(body.position);
+    body.previousQuaternion.copy(body.quaternion);
+    body.interpolatedQuaternion.copy(body.quaternion);
     body.updateAABB();
     world.addBody(body);
 
@@ -613,8 +673,9 @@ export function mountCitySimulation(
       mesh: visual.group,
       wheels: visual.wheels,
       body,
-      speed: 15,
-      waypointIdx: Math.floor(Math.random() * worldData.trafficWaypoints.length),
+      speed: 8.5 + (nextAiId % 4) * 0.7,
+      loopIdx: safeLoopIdx,
+      waypointIdx: nextWp,
       stuckTimer: 0,
       lastX: x,
       lastZ: z,
@@ -641,7 +702,7 @@ export function mountCitySimulation(
       p.hydrantSprayTimer = 0;
       p.mesh.visible = true;
       p.body.collisionResponse = true;
-      p.body.collisionFilterMask = -1;
+      p.body.collisionFilterMask = getPropCollisionMask(p.isPhysicsToy);
       p.body.position.set(p.spawnPos[0], p.spawnPos[1], p.spawnPos[2]);
       p.body.quaternion.set(p.spawnQuat[0], p.spawnQuat[1], p.spawnQuat[2], p.spawnQuat[3]);
       p.body.velocity.setZero();
@@ -656,13 +717,20 @@ export function mountCitySimulation(
       pk.mesh.visible = true;
     }
 
-    // Spawn 6 peaceful civilian traffic cars cruising along the avenues
-    spawnAiVehicle(-95, -40, 0);
-    spawnAiVehicle(95, 40, Math.PI);
-    spawnAiVehicle(40, 95, -Math.PI / 2);
-    spawnAiVehicle(-40, -95, Math.PI / 2);
-    spawnAiVehicle(95, -40, Math.PI);
-    spawnAiVehicle(-95, 40, 0);
+    // Spawn 8 calm, evenly-spaced civilian traffic cars cruising at urban speeds
+    const initialSpawns: [number, number][] = [
+      [0, 0],
+      [1, 2],
+      [2, 0],
+      [2, 2],
+      [3, 1],
+      [4, 0],
+      [5, 1],
+      [5, 5],
+    ];
+    for (const [lIdx, wIdx] of initialSpawns) {
+      spawnAiVehicle(lIdx, wIdx);
+    }
   };
 
   spawnPlayerVehicle(currentVehicleId);
@@ -738,16 +806,19 @@ export function mountCitySimulation(
     }
 
     const forwardVec = _vecA.set(0, 0, 1).applyQuaternion(playerVisual.group.quaternion);
+    const upVec = _vecB.set(0, 1, 0).applyQuaternion(playerVisual.group.quaternion);
+    const rightVec = _vecRight.set(1, 0, 0).applyQuaternion(playerVisual.group.quaternion);
     const vel = chassisBody.velocity;
     const forwardSpeed = vel.x * forwardVec.x + vel.z * forwardVec.z;
     const speedKmh = Math.abs(forwardSpeed) * 3.6;
 
-    const speedSteerScale = Math.max(0.55, 1.0 - speedKmh / 240);
+    // Responsive steering curve at both low and high speeds
+    const speedSteerScale = Math.max(0.76, 1.0 - speedKmh / 520);
     const targetSteer =
       (left ? 1 : 0) * spec.maxSteerVal * speedSteerScale -
       (right ? 1 : 0) * spec.maxSteerVal * speedSteerScale;
     const currentSteer = vehicle.wheelInfos[0].steering;
-    const nextSteer = THREE.MathUtils.damp(currentSteer, targetSteer, 18, dt);
+    const nextSteer = THREE.MathUtils.damp(currentSteer, targetSteer, 24, dt);
     vehicle.setSteeringValue(nextSteer, 0);
     vehicle.setSteeringValue(nextSteer, 1);
 
@@ -757,7 +828,7 @@ export function mountCitySimulation(
       if (forwardSpeed < -1.5) {
         brakeForce = spec.maxBrakeForce;
       } else if (speedKmh < spec.maxSpeedKmh) {
-        engineForce = speedKmh < 42 ? spec.maxEngineForce * 1.22 : spec.maxEngineForce;
+        engineForce = speedKmh < 48 ? spec.maxEngineForce * 1.25 : spec.maxEngineForce;
       }
     } else if (backward) {
       if (forwardSpeed > 1.5) {
@@ -774,7 +845,7 @@ export function mountCitySimulation(
       boosting = true;
       nitro = Math.max(0, nitro - 30 * dt);
       engineForce *= 1.48;
-      _cannonVec.set(forwardVec.x * 18 * spec.mass * dt, 0, forwardVec.z * 18 * spec.mass * dt);
+      _cannonVec.set(forwardVec.x * 19 * spec.mass * dt, 0, forwardVec.z * 19 * spec.mass * dt);
       chassisBody.applyImpulse(_cannonVec);
       if (Math.random() < 0.7) {
         particles.spawnBurst(
@@ -790,19 +861,46 @@ export function mountCitySimulation(
       nitro = Math.min(spec.nitroCapacity, nitro + 14 * dt);
     }
 
-    vehicle.applyEngineForce(-engineForce * 0.58, 0);
-    vehicle.applyEngineForce(-engineForce * 0.58, 1);
-    vehicle.applyEngineForce(-engineForce * 0.92, 2);
-    vehicle.applyEngineForce(-engineForce * 0.92, 3);
+    vehicle.applyEngineForce(-engineForce * 0.6, 0);
+    vehicle.applyEngineForce(-engineForce * 0.6, 1);
+    vehicle.applyEngineForce(-engineForce * 0.94, 2);
+    vehicle.applyEngineForce(-engineForce * 0.94, 3);
 
     const isActuallyDrifting = drifting && speedKmh > 16;
-    vehicle.wheelInfos[2].frictionSlip = isActuallyDrifting ? 0.85 : 2.9;
-    vehicle.wheelInfos[3].frictionSlip = isActuallyDrifting ? 0.85 : 2.9;
+    vehicle.wheelInfos[0].frictionSlip = 6.2;
+    vehicle.wheelInfos[1].frictionSlip = 6.2;
+    vehicle.wheelInfos[2].frictionSlip = isActuallyDrifting ? 1.15 : 5.8;
+    vehicle.wheelInfos[3].frictionSlip = isActuallyDrifting ? 1.15 : 5.8;
+
+    // Gentle high-speed steering yaw-assist when planted on wheels (without over-rotation)
+    const grounded = vehicle.wheelInfos.some((w) => w.isInContact);
+    if (grounded && left !== right && speedKmh > 18 && upVec.y > 0.7) {
+      const steerSign = (left ? 1 : -1) * (forwardSpeed >= -0.5 ? 1 : -1);
+      const yawBoost = Math.min(0.65, (speedKmh / 140) * 0.65) * (isActuallyDrifting ? 1.35 : 1.0);
+      chassisBody.angularVelocity.y += steerSign * yawBoost * dt * 4.0;
+    }
+
+    // Active lateral grip damping eliminates high-speed sideways sliding while preserving intentional drift
+    if (grounded && speedKmh > 10 && upVec.y > 0.72) {
+      const gripped = computeLateralGripVelocity(
+        vel.x,
+        vel.z,
+        rightVec.x,
+        rightVec.z,
+        dt,
+        isActuallyDrifting,
+      );
+      chassisBody.velocity.x = gripped.vx;
+      chassisBody.velocity.z = gripped.vz;
+      if (left === right && !isActuallyDrifting) {
+        chassisBody.angularVelocity.y *= Math.exp(-5.0 * dt);
+      }
+    }
 
     vehicle.setBrake(brakeForce, 0);
     vehicle.setBrake(brakeForce, 1);
-    vehicle.setBrake(isActuallyDrifting ? spec.maxBrakeForce * 0.42 : brakeForce, 2);
-    vehicle.setBrake(isActuallyDrifting ? spec.maxBrakeForce * 0.42 : brakeForce, 3);
+    vehicle.setBrake(isActuallyDrifting ? spec.maxBrakeForce * 0.4 : brakeForce, 2);
+    vehicle.setBrake(isActuallyDrifting ? spec.maxBrakeForce * 0.4 : brakeForce, 3);
 
     if (isActuallyDrifting) {
       skidCooldown -= dt;
@@ -830,30 +928,89 @@ export function mountCitySimulation(
       }
     }
 
-    // Soft outer perimeter guide (allowing Harbor Bridge x∈[-12,12] & Harbor Island z∈[240,308]!)
+    // Soft outer perimeter guide inside natural mountain rim & Harbor waterfront guardrails
     const px = chassisBody.position.x;
     const pz = chassisBody.position.z;
     if (Math.abs(px) > WORLD_PLAYABLE_RADIUS) {
-      chassisBody.velocity.x -= Math.sign(px) * 24 * dt;
+      chassisBody.velocity.x -= Math.sign(px) * 26 * dt;
       chassisBody.position.x = THREE.MathUtils.clamp(px, -WORLD_PLAYABLE_RADIUS - 2, WORLD_PLAYABLE_RADIUS + 2);
     }
     if (pz < -WORLD_PLAYABLE_RADIUS) {
-      chassisBody.velocity.z += 24 * dt;
+      chassisBody.velocity.z += 26 * dt;
       chassisBody.position.z = Math.max(-WORLD_PLAYABLE_RADIUS - 2, pz);
     }
-    if (pz > 116 && pz < 240 && Math.abs(px) > 13) {
-      // Waterfront guardrail keeping car out of deep ocean off the boardwalk!
-      chassisBody.velocity.z -= 28 * dt;
-      chassisBody.position.z = Math.min(117, pz);
+    if (pz > WORLD_PLAYABLE_RADIUS) {
+      chassisBody.velocity.z -= 26 * dt;
+      chassisBody.position.z = Math.min(WORLD_PLAYABLE_RADIUS + 2, pz);
     }
-    if (pz > 308) {
-      chassisBody.velocity.z -= 28 * dt;
-      chassisBody.position.z = Math.min(309, pz);
+    if (pz > 129.5 && pz < 264 && Math.abs(px) > 15) {
+      // Waterfront guardrail keeping car out of deep ocean channel off the boardwalk / island coast
+      if (pz < 195) {
+        chassisBody.velocity.z -= 30 * dt;
+        chassisBody.position.z = Math.min(129.5, pz);
+      } else {
+        chassisBody.velocity.z += 30 * dt;
+        chassisBody.position.z = Math.max(264, pz);
+      }
     }
 
-    const upVec = _vecB.set(0, 1, 0).applyQuaternion(playerVisual.group.quaternion);
-    if (upVec.y < 0.25 && speedKmh < 8) {
-      chassisBody.angularVelocity.z += 5 * dt;
+    const av = chassisBody.angularVelocity;
+    const effectiveSpeedKmh = Math.abs(vel.y) > 4.0 ? 99 : Math.hypot(vel.x, vel.z) * 3.6;
+
+    if (recoveringFlipTimer > 0) {
+      recoveringFlipTimer = Math.max(0, recoveringFlipTimer - dt);
+      chassisBody.wakeUp();
+      const mid = computeMidAirUprightAngularVelocity(
+        upVec.x,
+        upVec.y,
+        upVec.z,
+        forwardVec.x,
+        forwardVec.y,
+        forwardVec.z,
+        rightVec.y,
+      );
+      if (mid.upright) {
+        recoveringFlipTimer = 0;
+        av.x = THREE.MathUtils.damp(av.x, 0, 14, dt);
+        av.z = THREE.MathUtils.damp(av.z, 0, 14, dt);
+      } else {
+        av.x = THREE.MathUtils.damp(av.x, mid.wx, 18, dt);
+        av.z = THREE.MathUtils.damp(av.z, mid.wz, 18, dt);
+        av.y *= Math.exp(-3.0 * dt);
+      }
+    } else {
+      // Anti-roll stabilizer: only active while reasonably upright so it never fights flip recovery!
+      if (upVec.y > 0.65) {
+        const antiRoll = computeAntiRollCorrection(rightVec.y, upVec.y, forwardSpeed);
+        const rollAngVel = av.x * forwardVec.x + av.y * forwardVec.y + av.z * forwardVec.z;
+        const desiredRollDelta = (-rollAngVel * (1 - antiRoll.rollDamp) * 60 - antiRoll.rollTorque) * dt;
+        av.x += forwardVec.x * desiredRollDelta;
+        av.y += forwardVec.y * desiredRollDelta;
+        av.z += forwardVec.z * desiredRollDelta;
+      }
+
+      // Keep overturned vehicle awake and trigger a delayed physical hop + upright roll recovery
+      if (upVec.y < 0.55) {
+        chassisBody.wakeUp();
+      }
+      const hopRes = computeSelfRightingHopImpulse(upVec.y, rightVec.y, effectiveSpeedKmh, stuckFlippedTimer, dt);
+      stuckFlippedTimer = hopRes.nextTimer;
+      if (hopRes.trigger) {
+        chassisBody.wakeUp();
+        chassisBody.position.y += 0.08;
+        chassisBody.velocity.y = Math.max(chassisBody.velocity.y, hopRes.hopVy);
+        recoveringFlipTimer = 0.95;
+        const mid = computeMidAirUprightAngularVelocity(
+          upVec.x,
+          upVec.y,
+          upVec.z,
+          forwardVec.x,
+          forwardVec.y,
+          forwardVec.z,
+          rightVec.y,
+        );
+        av.set(mid.wx, av.y * 0.3, mid.wz);
+      }
     }
 
     return { speedKmh, boosting, drifting: isActuallyDrifting };
@@ -1009,19 +1166,35 @@ export function mountCitySimulation(
         continue;
       }
       if (
-        Math.abs(px - pad.x) <= pad.halfW + 0.65 &&
-        Math.abs(pz - pad.z) <= pad.halfD + 0.65 &&
-        Math.abs(py - pad.y) < 2.2
+        Math.abs(px - pad.x) <= pad.halfW + 0.85 &&
+        Math.abs(pz - pad.z) <= pad.halfD + 0.85 &&
+        Math.abs(py - pad.y) < (pad.isTruckRamp ? 3.4 : 2.6)
       ) {
         pad.cooldown = 0.85;
         chassisBody.wakeUp();
-        const curAlong = chassisBody.velocity.x * pad.dirX + chassisBody.velocity.z * pad.dirZ;
-        const targetAlong = Math.max(curAlong + 14, 34);
+        const fwd = _vecA.set(0, 0, 1).applyQuaternion(playerVisual.group.quaternion);
+        const { dirX, dirZ } = computeBoostDirection(
+          chassisBody.velocity.x,
+          chassisBody.velocity.z,
+          fwd.x,
+          fwd.z,
+        );
+        const curAlong = chassisBody.velocity.x * dirX + chassisBody.velocity.z * dirZ;
+        const targetAlong = pad.isTruckRamp
+          ? Math.min(64, Math.max(curAlong + 18, 44))
+          : Math.min(58, Math.max(curAlong + 14, 36));
         const addVel = targetAlong - curAlong;
-        chassisBody.velocity.x += pad.dirX * addVel;
-        chassisBody.velocity.z += pad.dirZ * addVel;
-        nitro = Math.min(spec.nitroCapacity, nitro + 25);
-        lastSmashLabel = '터보 부스트 패드!';
+        chassisBody.velocity.x += dirX * addVel;
+        chassisBody.velocity.z += dirZ * addVel;
+        if (pad.isTruckRamp) {
+          chassisBody.velocity.y = Math.max(chassisBody.velocity.y, 1.8);
+          nitro = Math.min(spec.nitroCapacity, nitro + 25);
+          lastSmashLabel = '트럭 점프 부스트!';
+          particles.spawnBurst(px, py + 0.45, pz, 16, 0xfacc15, { speed: 9, upward: 6, scale: 1.05 });
+        } else {
+          nitro = Math.min(spec.nitroCapacity, nitro + 28);
+          lastSmashLabel = '터보 부스트 패드!';
+        }
         lastSmashLabelTimer = 1.3;
         soundEngine.playPickup('nitro');
         particles.spawnBurst(px, py + 0.35, pz, 14, 0x38bdf8, { speed: 8, upward: 5, scale: 1.0 });
@@ -1061,7 +1234,7 @@ export function mountCitySimulation(
             p.smashed = false;
             p.mesh.visible = true;
             p.body.collisionResponse = true;
-            p.body.collisionFilterMask = -1;
+            p.body.collisionFilterMask = getPropCollisionMask(p.isPhysicsToy);
             p.body.position.set(p.spawnPos[0], p.spawnPos[1], p.spawnPos[2]);
             p.body.quaternion.set(p.spawnQuat[0], p.spawnQuat[1], p.spawnQuat[2], p.spawnQuat[3]);
             p.body.velocity.setZero();
@@ -1107,14 +1280,37 @@ export function mountCitySimulation(
         soundEngine.playSmash(0.85);
       }
 
-      if (carSpd > 2.2 && p.smashCooldown <= 0) {
-        const dx = p.body.position.x - px;
-        const dz = p.body.position.z - pz;
-        const dy = Math.abs(p.body.position.y - py);
-        const reach = Math.max(p.halfExtents[0], p.halfExtents[2]) + hitRadiusBonus;
-        if (dy < p.halfExtents[1] + 1.1 && dx * dx + dz * dz < reach * reach) {
+      const propDx = px - p.body.position.x;
+      const propDz = pz - p.body.position.z;
+      const propDy = Math.abs(py - p.body.position.y);
+      const rot = p.mesh.rotation.y;
+      const cosR = Math.abs(Math.cos(rot));
+      const sinR = Math.abs(Math.sin(rot));
+      const padR = hitRadiusBonus * 0.85;
+      const hx = cosR * p.halfExtents[0] + sinR * p.halfExtents[2] + padR;
+      const hz = sinR * p.halfExtents[0] + cosR * p.halfExtents[2] + padR;
+
+      if (propDy < p.halfExtents[1] + 1.0 && Math.abs(propDx) < hx && Math.abs(propDz) < hz) {
+        const carSpdKmh = carSpd * 3.6;
+        const minKmh = getPropSmashMinSpeedKmh(p.kind);
+        if (carSpdKmh >= minKmh && p.smashCooldown <= 0) {
           handlePropSmash(p, carSpd);
           if (p.smashed) continue;
+        } else if (!p.isPhysicsToy) {
+          // Below destruction threshold: act as a firm solid obstacle with gentle pushout
+          const penX = hx - Math.abs(propDx);
+          const penZ = hz - Math.abs(propDz);
+          if (penX < penZ) {
+            const nx = propDx >= 0 ? 1 : -1;
+            chassisBody.position.x = p.body.position.x + nx * hx;
+            const vn = chassisBody.velocity.x * nx;
+            if (vn < 0) chassisBody.velocity.x -= 1.08 * vn * nx;
+          } else {
+            const nz = propDz >= 0 ? 1 : -1;
+            chassisBody.position.z = p.body.position.z + nz * hz;
+            const vn = chassisBody.velocity.z * nz;
+            if (vn < 0) chassisBody.velocity.z -= 1.08 * vn * nz;
+          }
         }
       }
 
@@ -1164,7 +1360,7 @@ export function mountCitySimulation(
       const dz = actor.z - pz;
       const dist = Math.hypot(dx, dz);
 
-      if (dist < 2.1 && carSpd > 2.2) {
+      if (dist < 2.1 && carSpd > 2.6) {
         actor.knockedTimer = 2.6;
         const nx = dx / (dist || 1);
         const nz = dz / (dist || 1);
@@ -1219,6 +1415,26 @@ export function mountCitySimulation(
       const stepZ = Math.cos(actor.wanderAngle) * moveSpeed * dt;
       actor.x += stepX;
       actor.z += stepZ;
+
+      // Strictly keep pedestrians/dogs/ducks on assigned sidewalks, crosswalks, boardwalks, or park paths
+      const pb = actor.patrolBounds;
+      if (pb) {
+        const marginX = Math.min(0.45, (pb.maxX - pb.minX) * 0.25);
+        const marginZ = Math.min(0.45, (pb.maxZ - pb.minZ) * 0.25);
+        const bMinX = pb.minX + marginX;
+        const bMaxX = pb.maxX - marginX;
+        const bMinZ = pb.minZ + marginZ;
+        const bMaxZ = pb.maxZ - marginZ;
+        if (actor.x <= bMinX || actor.x >= bMaxX || actor.z <= bMinZ || actor.z >= bMaxZ) {
+          actor.x = THREE.MathUtils.clamp(actor.x, bMinX, bMaxX);
+          actor.z = THREE.MathUtils.clamp(actor.z, bMinZ, bMaxZ);
+          const targetX = bMinX + Math.random() * Math.max(0.1, bMaxX - bMinX);
+          const targetZ = bMinZ + Math.random() * Math.max(0.1, bMaxZ - bMinZ);
+          actor.wanderAngle = Math.atan2(targetX - actor.x, targetZ - actor.z);
+          actor.wanderTimer = 1.6 + Math.random() * 2.2;
+        }
+      }
+
       actor.y = groundHeightAt(actor.x, actor.z);
       actor.heading = actor.wanderAngle;
 
@@ -1236,14 +1452,26 @@ export function mountCitySimulation(
 
   const updateAiVehicles = (dt: number) => {
     const px = chassisBody.position.x;
+    const py = chassisBody.position.y;
     const pz = chassisBody.position.z;
+    const playerSpd = Math.hypot(chassisBody.velocity.x, chassisBody.velocity.z);
+    const loops = worldData.trafficLoops;
 
     for (let i = aiVehicles.length - 1; i >= 0; i--) {
       const ai = aiVehicles[i];
-      ai.mesh.position.set(ai.body.position.x, ai.body.position.y, ai.body.position.z);
-      ai.mesh.quaternion.set(ai.body.quaternion.x, ai.body.quaternion.y, ai.body.quaternion.z, ai.body.quaternion.w);
 
       if (ai.launchedTimer > 0) {
+        ai.mesh.position.set(
+          ai.body.interpolatedPosition.x,
+          ai.body.interpolatedPosition.y,
+          ai.body.interpolatedPosition.z,
+        );
+        ai.mesh.quaternion.set(
+          ai.body.interpolatedQuaternion.x,
+          ai.body.interpolatedQuaternion.y,
+          ai.body.interpolatedQuaternion.z,
+          ai.body.interpolatedQuaternion.w,
+        );
         ai.launchedTimer -= dt;
         if (Math.random() < 0.3) {
           particles.spawnBurst(ai.body.position.x, ai.body.position.y + 0.7, ai.body.position.z, 1, 0x94a3b8, {
@@ -1254,60 +1482,135 @@ export function mountCitySimulation(
           });
         }
         if (ai.launchedTimer <= 0) {
-          const ax = ai.body.position.x;
-          const az = ai.body.position.z;
-          ai.body.position.set(ax, groundHeightAt(ax, az) + 1.0, az);
-          ai.body.quaternion.setFromEuler(0, Math.random() * Math.PI * 2, 0);
+          const loop = loops[ai.loopIdx % loops.length];
+          const safeWp = ai.waypointIdx % loop.length;
+          const prevWp = (safeWp - 1 + loop.length) % loop.length;
+          const wp = loop[safeWp];
+          const wpPrev = loop[prevWp];
+          const ax = wp[0];
+          const az = wp[1];
+          const resetYaw = Math.atan2(wp[0] - wpPrev[0], wp[1] - wpPrev[1]);
+          ai.body.type = CANNON.Body.KINEMATIC;
+          ai.body.mass = 0;
+          ai.body.updateMassProperties();
+          ai.body.collisionResponse = false;
+          ai.body.collisionFilterMask = COLLISION_GROUPS.CAR | COLLISION_GROUPS.TOY;
+          const ay = trafficSurfaceY(ax, az) + 0.52;
+          ai.body.position.set(ax, ay, az);
+          ai.body.quaternion.setFromEuler(0, resetYaw, 0);
+          ai.body.previousPosition.copy(ai.body.position);
+          ai.body.interpolatedPosition.copy(ai.body.position);
+          ai.body.previousQuaternion.copy(ai.body.quaternion);
+          ai.body.interpolatedQuaternion.copy(ai.body.quaternion);
           ai.body.velocity.setZero();
           ai.body.angularVelocity.setZero();
+          ai.mesh.position.set(ax, ay, az);
+          ai.mesh.quaternion.set(ai.body.quaternion.x, ai.body.quaternion.y, ai.body.quaternion.z, ai.body.quaternion.w);
         }
         continue;
       }
 
       const ax = ai.body.position.x;
+      const ayCur = ai.body.position.y;
       const az = ai.body.position.z;
-      const distToPlayer = Math.hypot(px - ax, pz - az);
 
-      const wp = worldData.trafficWaypoints[ai.waypointIdx];
-      const targetX = wp[0];
-      const targetZ = wp[1];
-      if (Math.hypot(targetX - ax, targetZ - az) < 10) {
-        ai.waypointIdx = (ai.waypointIdx + 1) % worldData.trafficWaypoints.length;
+      // Smooth player impact transition from zero-jitter kinematic cruise -> dynamic crash physics
+      if (gameState === 'playing') {
+        const dxP = px - ax;
+        const dzP = pz - az;
+        const distSq = dxP * dxP + dzP * dzP;
+        if (distSq < 9.6 && Math.abs(py - ayCur) < 2.2) {
+          const relSpd = Math.hypot(
+            chassisBody.velocity.x - ai.body.velocity.x,
+            chassisBody.velocity.z - ai.body.velocity.z,
+          );
+          if (relSpd > 3.2 || playerSpd > 3.5) {
+            const specCur = VEHICLE_SPECS[currentVehicleId];
+            const launchPower = Math.max(12, Math.max(relSpd, playerSpd) * (specCur.mass / 720));
+            launchAiCar(ai, launchPower);
+            chassisBody.velocity.x *= 0.92;
+            chassisBody.velocity.z *= 0.92;
+            continue;
+          }
+        }
       }
 
-      let desiredSpd = ai.speed;
-      if (distToPlayer < 12) desiredSpd *= 0.35;
+      const loop = loops[ai.loopIdx % loops.length];
+      const wp = loop[ai.waypointIdx % loop.length];
+      const targetX = wp[0];
+      const targetZ = wp[1];
+      if (Math.hypot(targetX - ax, targetZ - az) < 8.5) {
+        ai.waypointIdx = (ai.waypointIdx + 1) % loop.length;
+      }
 
-      const desiredYaw = Math.atan2(targetX - ax, targetZ - az);
+      const distToPlayer = Math.hypot(px - ax, pz - az);
       _vecA.set(0, 0, 1).applyQuaternion(ai.mesh.quaternion);
       const currentYaw = Math.atan2(_vecA.x, _vecA.z);
+      const fwdX = Math.sin(currentYaw);
+      const fwdZ = Math.cos(currentYaw);
+
+      let desiredSpd = ai.speed;
+      // Yield gently only when player or another NPC is ahead in the lane
+      const playerAheadDot = (px - ax) * fwdX + (pz - az) * fwdZ;
+      if (distToPlayer < 13 && playerAheadDot > 1.5 && Math.abs((px - ax) * fwdZ - (pz - az) * fwdX) < 3.5) {
+        desiredSpd *= 0.35;
+      }
+      for (let j = 0; j < aiVehicles.length; j++) {
+        if (j === i) continue;
+        const other = aiVehicles[j];
+        const dxO = other.body.position.x - ax;
+        const dzO = other.body.position.z - az;
+        const aheadDot = dxO * fwdX + dzO * fwdZ;
+        const sideDist = Math.abs(dxO * fwdZ - dzO * fwdX);
+        if (aheadDot > 0.5 && aheadDot < 11.5 && sideDist < 3.0) {
+          desiredSpd *= 0.25;
+          break;
+        }
+      }
+
+      const nextWpPt = loop[ai.waypointIdx % loop.length];
+      const desiredYaw = Math.atan2(nextWpPt[0] - ax, nextWpPt[1] - az);
       let diff = desiredYaw - currentYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
 
-      ai.body.angularVelocity.y = THREE.MathUtils.clamp(diff * 3.5, -2.8, 2.8);
-      ai.body.angularVelocity.x *= 0.8;
-      ai.body.angularVelocity.z *= 0.8;
+      const maxTurn = Math.min(Math.abs(diff), 3.4 * dt);
+      const smoothYaw = currentYaw + Math.sign(diff) * maxTurn;
+      const moveX = Math.sin(smoothYaw);
+      const moveZ = Math.cos(smoothYaw);
 
-      ai.body.velocity.x = THREE.MathUtils.lerp(ai.body.velocity.x, Math.sin(currentYaw) * desiredSpd, 4 * dt);
-      ai.body.velocity.z = THREE.MathUtils.lerp(ai.body.velocity.z, Math.cos(currentYaw) * desiredSpd, 4 * dt);
+      const nx = ax + moveX * desiredSpd * dt;
+      const nz = az + moveZ * desiredSpd * dt;
+      const ny = trafficSurfaceY(nx, nz) + 0.52;
+
+      const yAhead = trafficSurfaceY(nx + moveX * 1.6, nz + moveZ * 1.6);
+      const yBehind = trafficSurfaceY(nx - moveX * 1.6, nz - moveZ * 1.6);
+      const slopePitch = Math.atan2(yAhead - yBehind, 3.2);
+
+      ai.body.position.set(nx, ny, nz);
+      ai.body.quaternion.setFromEuler(-slopePitch, smoothYaw, 0, 'YXZ');
+      ai.body.previousPosition.copy(ai.body.position);
+      ai.body.interpolatedPosition.copy(ai.body.position);
+      ai.body.previousQuaternion.copy(ai.body.quaternion);
+      ai.body.interpolatedQuaternion.copy(ai.body.quaternion);
+      ai.body.velocity.set(moveX * desiredSpd, 0, moveZ * desiredSpd);
+      ai.body.angularVelocity.setZero();
+
+      ai.mesh.position.set(nx, ny, nz);
+      ai.mesh.quaternion.set(
+        ai.body.quaternion.x,
+        ai.body.quaternion.y,
+        ai.body.quaternion.z,
+        ai.body.quaternion.w,
+      );
 
       for (const w of ai.wheels) {
-        w.rotation.x += desiredSpd * dt * 0.6;
+        w.rotation.x += desiredSpd * dt * 0.65;
       }
 
-      const moved = Math.hypot(ax - ai.lastX, az - ai.lastZ);
-      ai.lastX = ax;
-      ai.lastZ = az;
-      if (moved < 0.04 && desiredSpd > 6) {
-        ai.stuckTimer += dt;
-        if (ai.stuckTimer > 1.8) {
-          ai.stuckTimer = 0;
-          ai.body.velocity.set(-Math.sin(currentYaw) * 14, 1.5, -Math.cos(currentYaw) * 14);
-        }
-      } else {
-        ai.stuckTimer = 0;
-      }
+      ai.lastX = nx;
+      ai.lastZ = nz;
+      ai.stuckTimer = 0;
     }
   };
 
@@ -1541,6 +1844,13 @@ export function mountCitySimulation(
     }
 
     if (gameState === 'title') {
+      vehicle.setBrake(25, 0);
+      vehicle.setBrake(25, 1);
+      vehicle.setBrake(25, 2);
+      vehicle.setBrake(25, 3);
+      world.step(1 / 120, dt, 4);
+      enforceSolidBuildings(dt);
+      updateAiVehicles(dt);
       titlePanAngle += dt * 0.2;
       const radius = 13.5;
       camera.position.set(
@@ -1569,7 +1879,23 @@ export function mountCitySimulation(
         const ctrl = updateVehicleControls(dt);
         speedKmh = ctrl.speedKmh;
         boosting = ctrl.boosting;
+        const preStepVx = chassisBody.velocity.x;
+        const preStepVz = chassisBody.velocity.z;
+        toyOrAiImpactThisFrame = false;
         world.step(1 / 120, dt, 8);
+        if (toyOrAiImpactThisFrame) {
+          const kept = preserveCollisionMomentum(
+            preStepVx,
+            preStepVz,
+            chassisBody.velocity.x,
+            chassisBody.velocity.z,
+            0.92,
+          );
+          if (kept.preserved) {
+            chassisBody.velocity.x = kept.vx;
+            chassisBody.velocity.z = kept.vz;
+          }
+        }
         enforceSolidBuildings(dt);
         syncCarVisuals();
         updateAiVehicles(dt);
@@ -1597,7 +1923,7 @@ export function mountCitySimulation(
       const snapX = snapToShadowTexel(playerVisual.group.position.x, shadowSpan, 2048);
       const snapY = snapToShadowTexel(playerVisual.group.position.y, shadowSpan, 2048);
       const snapZ = snapToShadowTexel(playerVisual.group.position.z, shadowSpan, 2048);
-      sunLight.position.set(snapX + 55, snapY + 84, snapZ + 42);
+      sunLight.position.set(snapX + 64, snapY + 92, snapZ + 48);
       sunLight.target.position.set(snapX, snapY, snapZ);
 
       updateThirdPersonCamera(dt, speedKmh, boosting);
@@ -1687,6 +2013,8 @@ export function mountCitySimulation(
     lastSmashLabelTimer = 0;
     hitstopTimer = 0;
     trauma = 0;
+    stuckFlippedTimer = 0;
+    recoveringFlipTimer = 0;
 
     spawnPlayerVehicle(currentVehicleId, false);
     resetAllWorldEntities();
@@ -1765,15 +2093,20 @@ export function mountCitySimulation(
 
   const flipCar = () => {
     if (gameState !== 'playing') return;
-    const px = chassisBody.position.x;
-    const pz = chassisBody.position.z;
-    _vecA.set(0, 0, 1).applyQuaternion(playerVisual.group.quaternion);
-    const yaw = Math.atan2(_vecA.x, _vecA.z);
-    const minY = groundHeightAt(px, pz) + 1.5;
-    chassisBody.position.set(px, Math.max(minY, chassisBody.position.y + 1.2), pz);
-    chassisBody.quaternion.setFromEuler(0, yaw, 0);
-    chassisBody.velocity.set(0, 1, 0);
-    chassisBody.angularVelocity.setZero();
+    stuckFlippedTimer = 0;
+    chassisBody.wakeUp();
+    const fwd = _vecA.set(0, 0, 1).applyQuaternion(playerVisual.group.quaternion);
+    const up = _vecB.set(0, 1, 0).applyQuaternion(playerVisual.group.quaternion);
+    const right = _vecRight.set(1, 0, 0).applyQuaternion(playerVisual.group.quaternion);
+    if (up.y < 0.78) {
+      chassisBody.position.y += 0.08;
+      chassisBody.velocity.y = Math.max(chassisBody.velocity.y, 10.4);
+      recoveringFlipTimer = 0.95;
+      const mid = computeMidAirUprightAngularVelocity(up.x, up.y, up.z, fwd.x, fwd.y, fwd.z, right.y);
+      chassisBody.angularVelocity.set(mid.wx, chassisBody.angularVelocity.y * 0.3, mid.wz);
+    } else {
+      chassisBody.velocity.y = Math.max(chassisBody.velocity.y, 5.2);
+    }
   };
 
   const dispose = () => {

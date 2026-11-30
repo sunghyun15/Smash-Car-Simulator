@@ -1,76 +1,38 @@
-import type { CameraPreset, SolidColliderBox, VehicleId, VehicleSpec } from './types';
+import type { CameraPreset, PropKind, SolidColliderBox, VehicleId, VehicleSpec } from './types';
 
-export const WORLD_PLAYABLE_RADIUS = 310;
+export const WORLD_PLAYABLE_RADIUS = 680;
+
+export const COLLISION_GROUPS = {
+  GROUND: 1,
+  CAR: 2,
+  PROP: 4,
+  TOY: 8,
+  AI: 16,
+} as const;
 
 export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
   hatch: {
     id: 'hatch',
-    name: 'Turbo Hatch',
-    koreanName: '터보 해치백',
-    tagline: '민첩한 코너링과 경쾌한 드리프트',
+    name: 'Turbo Rally Hatch',
+    koreanName: '터보 랠리 해치',
+    tagline: '폭발적인 가속과 정교한 코너링의 올라운더 머신',
     color: 0xff5a36,
     accentColor: 0xffe066,
-    mass: 720,
-    maxEngineForce: 3050,
-    maxBrakeForce: 78,
-    maxSpeedKmh: 135,
-    maxSteerVal: 0.58,
-    suspensionStiffness: 46,
+    mass: 820,
+    maxEngineForce: 3480,
+    maxBrakeForce: 92,
+    maxSpeedKmh: 158,
+    maxSteerVal: 0.64,
+    suspensionStiffness: 48,
     suspensionRestLength: 0.39,
     wheelRadius: 0.43,
     wheelWidth: 0.32,
-    chassisSize: [1.84, 0.74, 3.65],
-    nitroCapacity: 100,
-    smashMultiplier: 1.0,
-    speedRating: 4,
-    powerRating: 3,
-    driftRating: 5,
-  },
-  muscle: {
-    id: 'muscle',
-    name: 'V8 Muscle',
-    koreanName: 'V8 머슬 쿠페',
-    tagline: '압도적인 최고 속도와 폭주 파괴력',
-    color: 0x2563eb,
-    accentColor: 0xf8fafc,
-    mass: 900,
-    maxEngineForce: 3950,
-    maxBrakeForce: 88,
-    maxSpeedKmh: 160,
-    maxSteerVal: 0.5,
-    suspensionStiffness: 48,
-    suspensionRestLength: 0.39,
-    wheelRadius: 0.46,
-    wheelWidth: 0.35,
-    chassisSize: [2.0, 0.72, 4.2],
-    nitroCapacity: 115,
-    smashMultiplier: 1.25,
+    chassisSize: [1.88, 0.74, 3.72],
+    nitroCapacity: 110,
+    smashMultiplier: 1.2,
     speedRating: 5,
     powerRating: 4,
-    driftRating: 4,
-  },
-  monster: {
-    id: 'monster',
-    name: 'Smash 4x4',
-    koreanName: '스매시 4x4',
-    tagline: '묵직한 차체로 대형 구조물과 차량을 튕겨냄',
-    color: 0x16a34a,
-    accentColor: 0xfacc15,
-    mass: 1280,
-    maxEngineForce: 4800,
-    maxBrakeForce: 102,
-    maxSpeedKmh: 124,
-    maxSteerVal: 0.52,
-    suspensionStiffness: 52,
-    suspensionRestLength: 0.48,
-    wheelRadius: 0.56,
-    wheelWidth: 0.42,
-    chassisSize: [2.2, 0.92, 4.35],
-    nitroCapacity: 100,
-    smashMultiplier: 1.5,
-    speedRating: 3,
-    powerRating: 5,
-    driftRating: 3,
+    driftRating: 5,
   },
 };
 
@@ -91,49 +53,86 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Continuous terrain elevation across the expanded 640m x 640m open-world city.
- * Central downtown grid (-110..110, -110..115) is flat y=0 for crisp streets, sidewalks,
- * 3-story parking tower, SMASH MART, and Central Park.
- * Outer districts feature smooth uphill/downhill roads, ocean harbor channel, and Harbor Island.
+ * Continuous terrain elevation across the expanded 1,360m x 1,360m open-world city
+ * (1,600m x 1,600m visual & physical heightfield with natural outer mountain rim).
+ * Central & Inner Metro (-275..275, -240..125) is flat y=0 for multi-story enterable
+ * buildings, wide 4-lane streets, sidewalks, and Central Park.
  */
 export function groundHeightAt(x: number, z: number): number {
   let h = 0;
 
-  // 1. North Uptown Hilltop & Scenic Ridge (z < -112): rises smoothly up to y = 14m
-  if (z < -112) {
-    const t = smoothstep(-112, -210, z);
-    h += t * 14.0;
-    h += t * Math.sin(x * 0.032) * 1.6;
+  // 1. North Uptown Foothills & Scenic Ridge (z: -240..-620): rises smoothly up to y = 16m
+  if (z < -240) {
+    const t = smoothstep(-240, -560, z);
+    h += t * 15.5;
+    h += t * Math.sin(x * 0.018) * 1.8;
   }
 
-  // 2. West Stunt Highlands (x < -112, z < 110): rolling slopes up to y = 11.5m
-  if (x < -112 && z < 112) {
-    const tx = smoothstep(-112, -205, x);
-    const fadeSouth = 1 - smoothstep(82, 112, z);
-    const hillWave = 0.7 + 0.3 * Math.sin(z * 0.038 + 0.6);
-    h = Math.max(h, tx * fadeSouth * 11.5 * hillWave);
+  // 2. West Stunt Highlands (x < -275, z < 122): rolling slopes up to y = 13m
+  if (x < -275 && z < 122) {
+    const tx = smoothstep(-275, -580, x);
+    const fadeSouth = 1 - smoothstep(82, 122, z);
+    const hillWave = 0.72 + 0.28 * Math.sin(z * 0.022 + 0.5);
+    h = Math.max(h, tx * fadeSouth * 13.0 * hillWave);
   }
 
-  // 3. East Botanical Hills (x > 112, z < 112): gentle rolling hills up to y = 9.5m
-  if (x > 112 && z < 112) {
-    const tx = smoothstep(112, 205, x);
-    const fadeSouth = 1 - smoothstep(82, 112, z);
-    const wave = 0.68 + 0.32 * Math.cos(z * 0.036);
-    h = Math.max(h, tx * fadeSouth * 9.5 * wave);
+  // 3. East Botanical Hills (x > 275, z < 122): gentle rolling hills up to y = 11.5m
+  if (x > 275 && z < 122) {
+    const tx = smoothstep(275, 580, x);
+    const fadeSouth = 1 - smoothstep(82, 122, z);
+    const wave = 0.7 + 0.3 * Math.cos(z * 0.022);
+    h = Math.max(h, tx * fadeSouth * 11.5 * wave);
   }
 
-  // 4. South Ocean Channel (z: 118..236) and Harbor Island across the Grand Bridge (z >= 236)
-  if (z > 118 && z < 236) {
-    const dipIn = smoothstep(118, 145, z);
-    const dipOut = 1 - smoothstep(208, 236, z);
-    h = -5.8 * Math.min(dipIn, dipOut);
-  } else if (z >= 236) {
-    const rise = smoothstep(236, 255, z);
-    const ridge = smoothstep(275, 315, z) * 3.2;
-    h = rise * 0.6 + ridge;
+  // 4. South Ocean Channel (z: 130..262) and Harbor Island across the Grand Bridge (z >= 262)
+  if (z > 130 && z < 262) {
+    const dipIn = smoothstep(130, 158, z);
+    const dipOut = 1 - smoothstep(234, 262, z);
+    h = -6.5 * Math.min(dipIn, dipOut);
+  } else if (z >= 262) {
+    const rise = smoothstep(262, 276, z);
+    const ridge = smoothstep(510, 635, z) * 6.5;
+    h = rise * 0.45 + ridge;
+  }
+
+  // 5. Sculpted Natural Perimeter Mountain Ranges (NO primitive cones - sculpted continuous peaks & ridges)
+  const rimDistX = Math.max(0, Math.abs(x) - 630);
+  const rimDistN = z < -630 ? -630 - z : 0;
+  const rimDistS = z > 630 ? z - 630 : 0;
+  const maxRim = Math.max(rimDistX, rimDistN, rimDistS);
+  if (maxRim > 0) {
+    const rimT = smoothstep(0, 175, maxRim);
+    const ridge1 = 0.5 + 0.5 * Math.sin(x * 0.017 + z * 0.013);
+    const ridge2 = 0.5 + 0.5 * Math.cos(x * 0.036 - z * 0.029);
+    const ridge3 = 0.5 + 0.5 * Math.sin(x * 0.068 + z * 0.055);
+    const alpineProfile = 0.55 + 0.35 * ridge1 + 0.22 * ridge2 + 0.1 * ridge3;
+    h += rimT * 68.0 * alpineProfile;
   }
 
   return h;
+}
+
+/**
+ * Exact elevation profile of the Grand Harbor Bridge deck (z: 122..275).
+ * Starts flush with Coastal Blvd (z=122, y=0.03), crests cleanly at y=8.4m across
+ * the central span (z: 172..218), and descends flush onto Harbor Island Port Blvd (z=275).
+ */
+export function bridgeDeckHeightAt(z: number): number {
+  const deckH = 8.4;
+  const endY = groundHeightAt(0, 275) + 0.03;
+  if (z <= 122) return 0.03;
+  if (z < 172) {
+    const t = (z - 122) / 50;
+    const s = 0.5 * (1 - Math.cos(Math.PI * t));
+    return 0.03 + s * (deckH - 0.03);
+  }
+  if (z <= 218) return deckH;
+  if (z < 275) {
+    const t = (z - 218) / 57;
+    const s = 0.5 * (1 - Math.cos(Math.PI * t));
+    return deckH + s * (endY - deckH);
+  }
+  return endY;
 }
 
 /**
@@ -374,19 +373,229 @@ export function snapToShadowTexel(coord: number, shadowSpan: number, mapSize: nu
 }
 
 /**
- * Determines which named city zone the player is currently in across the expanded city.
+ * Computes player-heading boost direction so boost zones always propel the player
+ * in the direction they are travelling (never locked to a fixed pad direction).
+ */
+export function computeBoostDirection(
+  vx: number,
+  vz: number,
+  fwdX: number,
+  fwdZ: number,
+): { dirX: number; dirZ: number } {
+  const fwdLen = Math.hypot(fwdX, fwdZ) || 1;
+  const nfx = fwdX / fwdLen;
+  const nfz = fwdZ / fwdLen;
+  const spd = Math.hypot(vx, vz);
+
+  if (spd > 2.2) {
+    const nvx = vx / spd;
+    const nvz = vz / spd;
+    const dot = nvx * nfx + nvz * nfz;
+    // If reversing cleanly, boost along current reverse travel direction; otherwise blend heading + velocity
+    if (dot < -0.35) {
+      return { dirX: nvx, dirZ: nvz };
+    }
+    const bx = nfx * 0.65 + nvx * 0.35;
+    const bz = nfz * 0.65 + nvz * 0.35;
+    const bLen = Math.hypot(bx, bz) || 1;
+    return { dirX: bx / bLen, dirZ: bz / bLen };
+  }
+
+  return { dirX: nfx, dirZ: nfz };
+}
+
+/**
+ * Computes roll-axis stabilization scale based on lateral tilt (rightVec.y) and upVec.y
+ * so vehicles resist flipping during high-speed cornering & ramp landings while leaving
+ * forward ramp pitch completely unrestricted.
+ */
+export function computeAntiRollCorrection(
+  rightY: number,
+  upY: number,
+  forwardSpeed: number,
+): { rollTorque: number; rollDamp: number; needsRescue: boolean } {
+  const speedFactor = 1.0 + Math.min(1.5, Math.abs(forwardSpeed) / 28);
+  // rightY > 0 means left side rolled down / right side rolled up -> restore around local +Z
+  const rollTorque = rightY * 14.5 * speedFactor;
+  const rollDamp = upY < 0.85 ? 0.82 : 0.9;
+  const needsRescue = upY < 0.35 && Math.abs(forwardSpeed) < 5.5;
+  return { rollTorque, rollDamp, needsRescue };
+}
+
+/**
+ * Waits briefly when overturned or stuck on its side, then computes a natural in-place
+ * vertical hop + roll-axis spin impulse so the car flips itself cleanly onto its wheels.
+ */
+export function computeSelfRightingHopImpulse(
+  upY: number,
+  rightY: number,
+  speedKmh: number,
+  stuckTimer: number,
+  dt: number,
+): { nextTimer: number; trigger: boolean; hopVy: number; rollSpin: number } {
+  if (upY < 0.55 && speedKmh < 12.0) {
+    const next = stuckTimer + dt;
+    if (next >= 0.95) {
+      return {
+        nextTimer: 0,
+        trigger: true,
+        hopVy: 10.4,
+        rollSpin: rightY >= 0 ? -9.0 : 9.0,
+      };
+    }
+    return { nextTimer: next, trigger: false, hopVy: 0, rollSpin: 0 };
+  }
+  return { nextTimer: 0, trigger: false, hopVy: 0, rollSpin: 0 };
+}
+
+/**
+ * Computes the desired world-space angular velocity (wx, wz) during a mid-air flip recovery hop
+ * so any overturned, sideways, or nose-down orientation rotates smoothly toward upright (0, 1, 0)
+ * around the shortest roll/pitch arc (or longitudinal forward axis when fully 180° inverted).
+ */
+export function computeMidAirUprightAngularVelocity(
+  upX: number,
+  upY: number,
+  upZ: number,
+  fwdX: number,
+  fwdY: number,
+  fwdZ: number,
+  rightY: number,
+): { wx: number; wz: number; upright: boolean } {
+  if (upY > 0.94) {
+    return { wx: 0, wz: 0, upright: true };
+  }
+  // Cross product (curUp × worldUp) = (-upZ, 0, upX)
+  let ax = -upZ;
+  let az = upX;
+  const aLen = Math.hypot(ax, az);
+  if (aLen < 0.14) {
+    // Fully 180° inverted: roll smoothly around the vehicle's horizontal forward axis
+    const fLen = Math.hypot(fwdX, fwdZ) || 1;
+    const sign = rightY >= 0 ? -1 : 1;
+    ax = (fwdX / fLen) * sign;
+    az = (fwdZ / fLen) * sign;
+  } else {
+    ax /= aLen;
+    az /= aLen;
+  }
+  const errAngle = Math.acos(Math.max(-1, Math.min(1, upY)));
+  const spinRate = Math.min(8.4, Math.max(2.6, errAngle * 4.4));
+  return { wx: ax * spinRate, wz: az * spinRate, upright: false };
+}
+
+/**
+ * Minimum impact speed (km/h) required to scatter or smash a prop based on physical mass/size.
+ * Light props scatter easily at low speed; heavy structures require high-speed ramming.
+ */
+export function getPropSmashMinSpeedKmh(kind: PropKind): number {
+  switch (kind) {
+    case 'cone':
+    case 'crate':
+    case 'cart':
+    case 'trashCan':
+    case 'bollard':
+    case 'bowlingPin':
+    case 'bowlingBall':
+    case 'glassPanel':
+    case 'sign':
+    case 'fence':
+    case 'flowerBed':
+      return 10;
+    case 'lamp':
+    case 'hydrant':
+    case 'barrel':
+    case 'bench':
+    case 'cafeTable':
+    case 'mailbox':
+    case 'rack':
+    case 'busStop':
+    case 'parkingBarrier':
+    case 'hoop':
+      return 24;
+    case 'treePine':
+    case 'treeRound':
+    case 'treePalm':
+      return 36;
+    case 'parkedCar':
+    case 'brickWall':
+    case 'billboard':
+    case 'waterTower':
+    case 'gasCanopy':
+    case 'containerStack':
+      return 52;
+  }
+}
+
+export function shouldSmashPropAtSpeed(kind: PropKind, speedKmh: number): boolean {
+  return speedKmh >= getPropSmashMinSpeedKmh(kind);
+}
+
+/**
+ * Prevents abrupt dead stops after smashing destructible objects/toys/traffic by
+ * preserving a high minimum fraction of pre-impact horizontal velocity.
+ */
+export function preserveCollisionMomentum(
+  preVx: number,
+  preVz: number,
+  postVx: number,
+  postVz: number,
+  minKeepRatio = 0.92,
+): { vx: number; vz: number; preserved: boolean } {
+  const preSpd = Math.hypot(preVx, preVz);
+  const postSpd = Math.hypot(postVx, postVz);
+  if (preSpd > 3.0 && postSpd < preSpd * minKeepRatio) {
+    const scale = (preSpd * minKeepRatio) / Math.max(0.001, postSpd);
+    if (postSpd < 0.5) {
+      return { vx: preVx * minKeepRatio, vz: preVz * minKeepRatio, preserved: true };
+    }
+    return { vx: postVx * scale, vz: postVz * scale, preserved: true };
+  }
+  return { vx: postVx, vz: postVz, preserved: false };
+}
+
+/**
+ * Prevents high-speed sideways slipping by damping lateral velocity perpendicular
+ * to the car's heading when planted on tires and not intentionally drifting.
+ */
+export function computeLateralGripVelocity(
+  vx: number,
+  vz: number,
+  rightX: number,
+  rightZ: number,
+  dt: number,
+  isDrifting: boolean,
+): { vx: number; vz: number } {
+  const rLen = Math.hypot(rightX, rightZ) || 1;
+  const nrx = rightX / rLen;
+  const nrz = rightZ / rLen;
+  const lateralSpeed = vx * nrx + vz * nrz;
+  const gripRate = isDrifting ? 1.4 : 7.8;
+  const damp = Math.exp(-gripRate * dt);
+  const removeLat = lateralSpeed * (1 - damp);
+  return {
+    vx: vx - nrx * removeLat,
+    vz: vz - nrz * removeLat,
+  };
+}
+
+/**
+ * Determines which named city zone the player is currently in across the expanded 1.4km city.
  */
 export function getCityZoneName(x: number, z: number): string {
-  if (Math.abs(x) <= 14 && z >= 112 && z <= 242) return '그랜드 하버 대교 (Grand Bridge)';
-  if (z > 240) return '하버 아일랜드 항만 (Harbor Island)';
-  if (x >= 20 && x <= 84 && z >= -82 && z <= -20) return '센트럴 백화점 (Smash Mart)';
-  if (x >= -84 && x <= -20 && z >= -82 && z <= -20) return '3층 타워 주차장 (Park P1)';
-  if (x >= 18 && x <= 86 && z >= 18 && z <= 86) return '센트럴 파크 (Central Park)';
-  if (x >= -86 && x <= -18 && z >= 18 && z <= 86) return '공사장 스턴트 존 (Stunt Yard)';
-  if (z < -115) return '업타운 힐즈 전망대 (Uptown Hills)';
-  if (x < -115 && z < 110) return '웨스트 하이랜드 (Stunt Highlands)';
-  if (x > 115 && z < 110) return '이스트 힐 파크 (East Hill Park)';
-  if (z >= 96 && z <= 125) return '해변 해안 산책로 (Harbor Promenade)';
-  if (Math.abs(x) <= 18 || Math.abs(z) <= 18) return '다운타운 중앙대로 (Downtown Blvd)';
+  if (Math.abs(x) <= 16 && z >= 122 && z <= 275) return '그랜드 하버 대교 (Grand Bridge)';
+  if (z > 274) return '하버 아일랜드 항만 (Harbor Island)';
+  if (x >= 24 && x <= 102 && z >= -98 && z <= -24) return '센트럴 백화점 (Smash Mart)';
+  if (x >= -102 && x <= -24 && z >= -98 && z <= -24) return '3층 타워 주차장 (Park P1)';
+  if (x >= -276 && x <= -164 && z >= -104 && z <= -16) return '메가 스카이 플라자 3F (Mega Sky Plaza)';
+  if (x >= 166 && x <= 274 && z >= -102 && z <= -18) return '그랜드 4층 타워 주차장 (Grand Tower)';
+  if (x >= 20 && x <= 104 && z >= 20 && z <= 102) return '센트럴 파크 (Central Park)';
+  if (x >= -104 && x <= -20 && z >= 20 && z <= 102) return '공사장 스턴트 존 (Stunt Yard)';
+  if (Math.abs(x) > 610 || z < -610 || z > 610) return '외곽 마운틴 패스 (Mountain Ridge)';
+  if (z < -235) return '업타운 힐즈 전망대 (Uptown Hills)';
+  if (x < -270 && z < 120) return '웨스트 하이랜드 (West Highlands)';
+  if (x > 270 && z < 120) return '이스트 힐 파크 (East Hill Park)';
+  if (z >= 100 && z <= 130) return '해변 해안 산책로 (Harbor Promenade)';
+  if (Math.abs(x) <= 22 || Math.abs(z) <= 22) return '다운타운 중앙대로 (Downtown Blvd)';
   return '메트로 시티 (Metro City)';
 }

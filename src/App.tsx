@@ -5,7 +5,7 @@ import { TitleScreen } from './components/TitleScreen';
 import { soundEngine } from './game/audio';
 import { mountCitySimulation, type EngineHandle } from './game/engine';
 import { VEHICLE_SPECS } from './game/rules';
-import type { BuildingRect, GameState, HudSnapshot, MinimapData, VehicleId } from './game/types';
+import type { BuildingRect, GameState, HudSnapshot, MinimapData } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
   score: 0,
@@ -35,7 +35,6 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     return params.get('autostart') === '1' ? 'playing' : 'title';
   });
-  const [selectedVehicle, setSelectedVehicle] = useState<VehicleId>('hatch');
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [minimapRects, setMinimapRects] = useState<BuildingRect[]>([]);
   const [muted, setMuted] = useState<boolean>(false);
@@ -84,11 +83,6 @@ export default function App() {
     engineRef.current?.startGame();
   }, []);
 
-  const handleSelectVehicle = useCallback((id: VehicleId) => {
-    setSelectedVehicle(id);
-    engineRef.current?.selectVehicle(id);
-  }, []);
-
   const handleToggleMute = useCallback(() => {
     const next = soundEngine.toggleMute();
     setMuted(next);
@@ -120,9 +114,7 @@ export default function App() {
 
       {gameState === 'title' && (
         <TitleScreen
-          selectedVehicle={selectedVehicle}
           bestScore={hud.bestScore}
-          onSelectVehicle={handleSelectVehicle}
           onStart={handleStart}
         />
       )}
@@ -145,8 +137,6 @@ export default function App() {
       {gameState === 'paused' && (
         <StatusModal
           hud={hud}
-          selectedVehicle={selectedVehicle}
-          onSelectVehicle={handleSelectVehicle}
           onResume={() => engineRef.current?.resumeGame()}
           onRestart={() => engineRef.current?.restartGame()}
           onReturnToTitle={() => engineRef.current?.returnToTitle()}

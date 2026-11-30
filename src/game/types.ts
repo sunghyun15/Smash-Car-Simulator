@@ -3,7 +3,7 @@ import type * as CANNON from 'cannon-es';
 
 export type GameState = 'title' | 'playing' | 'paused';
 
-export type VehicleId = 'hatch' | 'muscle' | 'monster';
+export type VehicleId = 'hatch';
 
 export type CameraPreset = 'chase' | 'close' | 'far';
 
@@ -98,6 +98,7 @@ export interface BoostPadZone {
   dirX: number;
   dirZ: number;
   cooldown: number;
+  isTruckRamp?: boolean;
 }
 
 export type PropKind =
@@ -130,8 +131,7 @@ export type PropKind =
   | 'waterTower'
   | 'brickWall'
   | 'gasCanopy'
-  | 'containerStack'
-  | 'statue';
+  | 'containerStack';
 
 export interface FracturePieceTemplate {
   geometry: THREE.BufferGeometry;
@@ -189,6 +189,7 @@ export interface LivingActor {
   homeX: number;
   homeZ: number;
   homeRadius: number;
+  patrolBounds?: SolidColliderBox;
   points: number;
 }
 
@@ -201,6 +202,7 @@ export interface AiVehicle {
   wheels: THREE.Object3D[];
   body: CANNON.Body;
   speed: number;
+  loopIdx: number;
   waypointIdx: number;
   stuckTimer: number;
   lastX: number;
