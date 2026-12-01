@@ -1,8 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {impactMotion,propImpactMass,impactVehicleRetention,buildingImpactMass,trafficImpactMass} from './impact-response';
+import * as CANNON from 'cannon-es';
+import {impactMotion,propContactSpeed,propImpactMass,impactVehicleRetention,buildingImpactMass,trafficImpactMass} from './impact-response';
 import {ParticleSystem} from './particles';
+import {getPropSmashMinSpeedKmh} from './rules';
+
+test('fast glancing contacts can break furniture while nudges and separating contacts cannot',()=>{
+  const glancing=propContactSpeed(2,14);
+  assert.ok(2*3.6<getPropSmashMinSpeedKmh('bench'));
+  assert.ok(glancing*3.6>getPropSmashMinSpeedKmh('bench'));
+  assert.ok(glancing<14,'glancing impacts should have less force than a direct hit');
+  assert.equal(propContactSpeed(14,14),14);
+  assert.ok(propContactSpeed(1,2)*3.6<getPropSmashMinSpeedKmh('crate'));
+  assert.equal(propContactSpeed(0,40),0);assert.equal(propContactSpeed(-2,40),0);
+  assert.equal(propContactSpeed(NaN,40),0);assert.equal(propContactSpeed(2,Infinity),0);
+});
+
+test('a real shallow-angle Cannon contact qualifies even when its normal speed is below the smash threshold',()=>{
+  const world=new CANNON.World(),car=new CANNON.Body({mass:200,shape:new CANNON.Box(new CANNON.Vec3(.6,.3,1))}),bench=new CANNON.Body({mass:0,shape:new CANNON.Box(new CANNON.Vec3(.6,.5,5))});
+  car.position.set(-1.3,0,-2);car.velocity.set(2,0,14);car.linearDamping=0;world.addBody(car);world.addBody(bench);
+  const contacts:{normal:number;impact:number}[]=[];
+  car.addEventListener('collide',(event:{contact:CANNON.ContactEquation})=>{const normal=event.contact.getImpactVelocityAlongNormal();contacts.push({normal,impact:propContactSpeed(normal,Math.hypot(car.velocity.x,car.velocity.z))});});
+  for(let i=0;i<12&&!contacts.length;i++)world.step(1/120);
+  assert.ok(contacts.length);assert.ok(contacts.some(c=>c.normal>0&&c.normal*3.6<getPropSmashMinSpeedKmh('bench')&&c.impact*3.6>=getPropSmashMinSpeedKmh('bench')));
+});
 
 test('a nudge stays on the ground and stronger impacts move light props farther than heavy props',()=>{
   const cone=propImpactMass('cone'),bench=propImpactMass('bench');

@@ -1,5 +1,12 @@
 import type {PropKind,AiCarKind} from './types';
 
+/** A real approaching contact can break a prop with a glancing hit, without turning a slow nudge into a launch. */
+export function propContactSpeed(normalSpeed:number,relativeSpeed:number):number {
+  if(!Number.isFinite(normalSpeed)||!Number.isFinite(relativeSpeed)||normalSpeed<=.05)return 0;
+  const tangentSquared=Math.max(0,relativeSpeed*relativeSpeed-normalSpeed*normalSpeed);
+  return Math.hypot(normalSpeed,.65*Math.sqrt(tangentSquared));
+}
+
 /** Playable weights in kg: enough separation to feel different without stopping the RC car dead. */
 const PROP_MASS:Record<PropKind,number>={
   cone:3,crate:18,barrel:28,explosiveCrate:24,fuelPump:85,hydrant:40,lamp:55,

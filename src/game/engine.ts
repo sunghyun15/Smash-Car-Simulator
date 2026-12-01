@@ -6,12 +6,12 @@ import {TimeAttack} from './time-attack';
 import {TimeAttackWorld} from './time-attack-world';
 import {DestructionMission,DESTRUCTION_SITE,DESTRUCTION_DURATION} from './destruction-mission';
 import {MissionStation} from './mission-station';
-import {propImpactMass,impactMotion,impactVehicleRetention,buildingImpactMass,trafficImpactMass} from './impact-response';
+import {propImpactMass,propContactSpeed,impactMotion,impactVehicleRetention,buildingImpactMass,trafficImpactMass} from './impact-response';
 import { addPlayerCollisionShapes } from './vehicle-body';
 import { VehicleJump } from './vehicle-jump';
 import { CityBroadphase } from './city-broadphase';
 import { useCityCollisionMatrices } from './city-collision-matrix';
-import { findFixtureContact } from './fixture-contact';
+import { findFixtureContact,findPropContact } from './fixture-contact';
 import { ExplosionSystem } from './explosions';
 import { ExplosionLights } from './explosion-lights';
 import { isObjectVisible, updateOccluderOpacity } from './camera-occlusion';
@@ -463,9 +463,10 @@ export function mountCitySimulation(
       const prop = bodyIdToProp.get(other.id);
       if (prop && !prop.smashed) {
         if (prop.isPhysicsToy) toyOrAiImpactThisFrame = true;
-        const impactKmh = relVel * 3.6;
+        const impact=propContactSpeed(ev.contact.getImpactVelocityAlongNormal(),Math.hypot(chassisBody.velocity.x-other.velocity.x,chassisBody.velocity.z-other.velocity.z));
+        const impactKmh = impact * 3.6;
         if (impactKmh >= getPropSmashMinSpeedKmh(prop.kind)) {
-          handlePropSmash(prop, relVel);
+          handlePropSmash(prop, impact);
           return;
         }
       }
@@ -550,8 +551,7 @@ export function mountCitySimulation(
       prop.body.wakeUp();
 
       const mass=prop.impactMass??propImpactMass(prop.kind,prop.halfExtents);
-      const closing=Math.max(0,chassisBody.velocity.x*ndx+chassisBody.velocity.z*ndz-prop.body.velocity.x*ndx-prop.body.velocity.z*ndz);
-      const motion=impactMotion(Math.min(impactSpeed,closing),mass);
+      const motion=impactMotion(impactSpeed,mass);
       const oldAlong=Math.max(0,prop.body.velocity.x*ndx+prop.body.velocity.z*ndz);
       prop.body.velocity.set(
         prop.body.velocity.x+ndx*Math.max(0,motion.horizontal-oldAlong),
@@ -1292,16 +1292,14 @@ export function mountCitySimulation(
     }
   };
 
-  const updatePropsAndHydrants = (dt: number) => {
+  const updatePropsAndHydrants = (dt: number,previous:{x:number;y:number;z:number;vx:number;vz:number}) => {
     const px = chassisBody.position.x;
     const py = chassisBody.position.y;
     const pz = chassisBody.position.z;
-    const carSpd = Math.hypot(chassisBody.velocity.x, chassisBody.velocity.z);
     const spec = VEHICLE_SPECS[currentVehicleId];
-    const hitRadiusBonus = spec.chassisSize[0] * 0.55;
-    const c=Math.abs(Math.cos(playerVisual.group.rotation.y)),s=Math.abs(Math.sin(playerVisual.group.rotation.y));
-    const halfX=c*spec.chassisSize[0]*.55+s*spec.chassisSize[2]*.5,halfZ=s*spec.chassisSize[0]*.55+c*spec.chassisSize[2]*.5;
-    const carBounds={minX:px-halfX,maxX:px+halfX,minY:py-.35,maxY:py+spec.chassisSize[1]*1.6,minZ:pz-halfZ,maxZ:pz+halfZ};
+    const q=chassisBody.quaternion,yaw=Math.atan2(2*(q.x*q.z+q.w*q.y),1-2*(q.x*q.x+q.y*q.y));
+    const car={x:px,z:pz,halfWidth:spec.chassisSize[0]*.55,halfLength:spec.chassisSize[2]*.5,yaw,minY:py-.35,maxY:py+spec.chassisSize[1]*1.6};
+    const sweepStart={x:previous.x,y:previous.y+(car.minY+car.maxY)/2-py,z:previous.z};
 
     for (const p of worldData.props) {
       if (p.smashCooldown > 0) p.smashCooldown -= dt;
@@ -1361,47 +1359,23 @@ export function mountCitySimulation(
         soundEngine.playSmash(0.85);
       }
 
-      const fixtureContact=p.hitBoxes?findFixtureContact(carBounds,p.hitBoxes):null;
-      if(p.hitBoxes&&!fixtureContact)continue;
-      const propDx = px - p.body.position.x;
-      const propDz = pz - p.body.position.z;
-      const propDy = Math.abs(py - p.body.position.y);
-      const rot = p.mesh.rotation.y;
-      const cosR = Math.abs(Math.cos(rot));
-      const sinR = Math.abs(Math.sin(rot));
-      const padR = hitRadiusBonus * 0.85;
-      const hx = cosR * p.halfExtents[0] + sinR * p.halfExtents[2] + padR;
-      const hz = sinR * p.halfExtents[0] + cosR * p.halfExtents[2] + padR;
-
-      if (propDy < p.halfExtents[1] + 1.0 && Math.abs(propDx) < hx && Math.abs(propDz) < hz) {
-        const directionLength=Math.max(.01,Math.hypot(propDx,propDz));
-        const closing=fixtureContact?Math.max(0,-chassisBody.velocity.x*fixtureContact.nx-chassisBody.velocity.z*fixtureContact.nz):Math.max(0,((p.body.velocity.x-chassisBody.velocity.x)*propDx+(p.body.velocity.z-chassisBody.velocity.z)*propDz)/directionLength);
-        const carSpdKmh = closing * 3.6;
+      const pq=p.body.quaternion,propYaw=Math.atan2(2*(pq.x*pq.z+pq.w*pq.y),1-2*(pq.x*pq.x+pq.y*pq.y));
+      const from=p.isPhysicsToy?undefined:sweepStart;
+      const contact=p.hitBoxes?findFixtureContact(car,p.hitBoxes,from):findPropContact(car,{x:p.body.position.x,z:p.body.position.z,halfWidth:p.halfExtents[0],halfLength:p.halfExtents[2],yaw:propYaw,minY:p.body.position.y-p.halfExtents[1],maxY:p.body.position.y+p.halfExtents[1]},from);
+      if (contact) {
+        const vx=(p.isPhysicsToy?chassisBody.velocity.x:previous.vx)-p.body.velocity.x,vz=(p.isPhysicsToy?chassisBody.velocity.z:previous.vz)-p.body.velocity.z;
+        const impact=propContactSpeed(-vx*contact.nx-vz*contact.nz,Math.hypot(vx,vz));
+        const carSpdKmh = impact * 3.6;
         const minKmh = getPropSmashMinSpeedKmh(p.kind);
         if (!p.indestructible&&carSpdKmh >= minKmh && p.smashCooldown <= 0) {
-          handlePropSmash(p, closing);
+          handlePropSmash(p, impact);
           if (p.smashed) continue;
         } else if (!p.isPhysicsToy) {
           // Below destruction threshold: act as a firm solid obstacle with gentle pushout
-          if(fixtureContact){
-            chassisBody.position.x+=fixtureContact.dx;chassisBody.position.z+=fixtureContact.dz;
-            const vn=chassisBody.velocity.x*fixtureContact.nx+chassisBody.velocity.z*fixtureContact.nz;
-            if(vn<0){chassisBody.velocity.x-=1.08*vn*fixtureContact.nx;chassisBody.velocity.z-=1.08*vn*fixtureContact.nz;}
-            continue;
-          }
-          const penX = hx - Math.abs(propDx);
-          const penZ = hz - Math.abs(propDz);
-          if (penX < penZ) {
-            const nx = propDx >= 0 ? 1 : -1;
-            chassisBody.position.x = p.body.position.x + nx * hx;
-            const vn = chassisBody.velocity.x * nx;
-            if (vn < 0) chassisBody.velocity.x -= 1.08 * vn * nx;
-          } else {
-            const nz = propDz >= 0 ? 1 : -1;
-            chassisBody.position.z = p.body.position.z + nz * hz;
-            const vn = chassisBody.velocity.z * nz;
-            if (vn < 0) chassisBody.velocity.z -= 1.08 * vn * nz;
-          }
+          chassisBody.position.x+=contact.dx;chassisBody.position.z+=contact.dz;
+          const vn=chassisBody.velocity.x*contact.nx+chassisBody.velocity.z*contact.nz;
+          if(vn<0){chassisBody.velocity.x-=1.08*vn*contact.nx;chassisBody.velocity.z-=1.08*vn*contact.nz;}
+          chassisBody.aabbNeedsUpdate=true;
         }
       }
 
@@ -1948,6 +1922,7 @@ export function mountCitySimulation(
         demolition.impact(chassisBody,VEHICLE_SPECS[currentVehicleId].chassisSize[0]*.56,dt,VEHICLE_SPECS[currentVehicleId].chassisSize[2]*.55);
         const preStepVx = chassisBody.velocity.x;
         const preStepVz = chassisBody.velocity.z;
+        const propSweepStart={x:chassisBody.position.x,y:chassisBody.position.y,z:chassisBody.position.z,vx:preStepVx,vz:preStepVz};
         toyOrAiImpactThisFrame = false;
         const physicsStart=performance.now();
         (world.broadphase as CityBroadphase).queryTimeMs=0;(world.broadphase as CityBroadphase).queries=0;
@@ -1973,7 +1948,7 @@ export function mountCitySimulation(
         for(const item of worldData.physicsDecorations){item.mesh.position.set(item.body.position.x,item.body.position.y,item.body.position.z);item.mesh.quaternion.set(item.body.quaternion.x,item.body.quaternion.y,item.body.quaternion.z,item.body.quaternion.w);}
         if(!challengeActive())updateAiVehicles(dt);
         updateLivingActors(dt);
-        updatePropsAndHydrants(dt);
+        updatePropsAndHydrants(dt,propSweepStart);
         explosionSystem.update();
         if(!challengeActive()){updatePickups(dt);updateBoostPads(dt);}
         soundEngine.updateContinuous({
