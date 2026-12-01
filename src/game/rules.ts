@@ -48,6 +48,11 @@ export const CAMERA_OFFSETS: Record<
 
 export type BoxBounds = SolidColliderBox;
 
+/** Dense foliage and rock clusters should not outscore deliberate hits on city props. */
+export function balancedPropPoints(kind:PropKind,points:number):number {
+  return Math.max(0,Math.min(points,kind==='rock'?8:kind.startsWith('tree')?18:Infinity));
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);

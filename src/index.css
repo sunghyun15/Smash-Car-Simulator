@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "../standalone";
 
 @layer base {
   html,
@@ -22,4 +23,147 @@
   text-shadow:
     0 2px 0 rgba(15, 23, 42, 0.9),
     0 4px 12px rgba(15, 23, 42, 0.55);
+}
+
+.driving-instruments {
+  --dial-size: clamp(210px, 28vw, 360px);
+  position: fixed;
+  left: 50%;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  width: var(--dial-size);
+  aspect-ratio: 360 / 232;
+  transform: translateX(-50%);
+  isolation: isolate;
+  pointer-events: none;
+  color: #edf2e7;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 5px #10212b;
+}
+
+.driving-instruments::before {
+  content: '';
+  position: absolute;
+  inset: 15% 7% 4%;
+  z-index: -1;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(10, 24, 32, .42), rgba(10, 24, 32, .18) 44%, transparent 72%);
+}
+
+.driving-instruments__dial {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 1px 2px rgba(9, 23, 31, .85));
+}
+
+.driving-instruments__speed-arc {
+  stroke-dasharray: 100;
+  stroke-dashoffset: calc(100 - var(--speed-ratio) * 100);
+  transition: stroke-dashoffset 70ms linear;
+}
+
+.driving-instruments__needle {
+  transform-origin: 180px 120px;
+  transform: rotate(var(--needle-angle));
+  transition: transform 70ms linear;
+}
+
+.driving-instruments__nitro-arc {
+  stroke-dasharray: 100;
+  stroke-dashoffset: calc(100 - var(--nitro-ratio) * 100);
+  transition: stroke-dashoffset 90ms linear;
+  filter: drop-shadow(0 0 2px rgba(117, 224, 208, .35));
+}
+
+.driving-instruments__speed {
+  position: absolute;
+  top: 33%;
+  width: 100%;
+  text-align: center;
+}
+
+.driving-instruments__number {
+  display: block;
+  font-family: 'Chakra Petch', ui-monospace, monospace;
+  font-size: calc(var(--dial-size) * .18);
+  font-weight: 700;
+  line-height: .94;
+  letter-spacing: -.045em;
+  color: #fff1cf;
+}
+
+.driving-instruments__unit {
+  display: block;
+  margin-top: 7px;
+  font-size: calc(var(--dial-size) * .028);
+  font-weight: 600;
+  letter-spacing: .2em;
+  color: #c8d9d6;
+}
+
+.driving-instruments__nitro {
+  position: absolute;
+  top: 73%;
+  left: 30%;
+  right: 30%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  color: #b8ede0;
+}
+
+.driving-instruments__nitro-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: clamp(8px, .75vw, 10px);
+  font-weight: 700;
+  letter-spacing: .07em;
+}
+
+.driving-instruments__nitro-label svg {
+  width: 6px;
+  height: 9px;
+}
+
+.driving-instruments__key {
+  margin-left: 2px;
+  font-size: .8em;
+  opacity: .6;
+}
+
+.driving-instruments__percent {
+  font-size: clamp(10px, .98vw, 13px);
+  font-weight: 700;
+}
+
+.driving-instruments__percent > span { margin-left: 1px; font-size: .7em; opacity: .7; }
+
+.driving-instruments__hints {
+  position: absolute;
+  left: 17%;
+  right: 17%;
+  bottom: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #d5dfdb;
+  font-size: clamp(8px, .7vw, 9px);
+  font-weight: 600;
+  letter-spacing: .035em;
+}
+
+.driving-instruments__hints span > span { margin-left: 3px; opacity: .65; }
+
+@media (max-width: 639px) {
+  .city-minimap { margin-bottom: 132px; }
+  .driving-instruments__key { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .driving-instruments__speed-arc,
+  .driving-instruments__needle,
+  .driving-instruments__nitro-arc { transition: none; }
 }

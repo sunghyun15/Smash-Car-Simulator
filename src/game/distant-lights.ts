@@ -35,7 +35,7 @@ export class DistantLights {
     this.scene.updateMatrixWorld(true);
     this.scene.traverse(object=>{
       if(!(object instanceof THREE.Mesh)||this.seen.has(object)||Array.isArray(object.material))return;
-      const material=object.material;if(!(material instanceof THREE.MeshStandardMaterial)||material.emissive.getHex()===0||material.userData.windowLight||material.userData.displayLight||material.userData.waterLight||material.transparent||material.userData.styledDebris)return;
+      const material=object.material;if(!(material instanceof THREE.MeshStandardMaterial)||material.emissive.getHex()===0||material.userData.noDistantGlow||material.userData.windowLight||material.userData.displayLight||material.userData.waterLight||material.transparent||material.userData.styledDebris)return;
       this.seen.add(object);object.geometry.computeBoundingBox();const box=object.geometry.boundingBox!,size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3());
       const count=object instanceof THREE.InstancedMesh?object.count:1;
       for(let i=0;i<count&&this.sources.length<CAPACITY;i++){

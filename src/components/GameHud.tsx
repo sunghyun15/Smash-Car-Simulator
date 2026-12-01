@@ -2,6 +2,9 @@ import { CITY_SCALE } from '../game/scale-config';
 import React, { useEffect, useRef } from 'react';
 import { STREETS, sampleStreet } from '../game/city-plan';
 import type { BuildingRect, HudSnapshot, MinimapData } from '../game/types';
+import {TimeAttackHud} from './TimeAttackHud';
+import {DrivingInstruments} from './DrivingInstruments';
+import {DestructionMissionHud} from './DestructionMissionHud';
 
 const MINIMAP_STREETS=STREETS.map(street=>({width:street.width*CITY_SCALE,samples:sampleStreet(street,12).map(p=>({...p,x:p.x*CITY_SCALE,z:p.z*CITY_SCALE}))}));
 
@@ -11,11 +14,13 @@ interface GameHudProps {
   minimapRects: BuildingRect[];
   minimapRef: React.MutableRefObject<MinimapData | null>;
   speedTextRef: React.RefObject<HTMLSpanElement | null>;
-  nitroBarRef: React.RefObject<HTMLDivElement | null>;
+  instrumentsRef: React.RefObject<HTMLDivElement | null>;
   onToggleMute: () => void;
   onCycleCamera: () => void;
   onFlipCar: () => void;
   onPause: () => void;
+  onSaveRaceRecord:(name:string)=>void;
+  onSaveDestructionRecord:(name:string)=>void;
 }
 
 const CAMERA_LABELS: Record<HudSnapshot['cameraPreset'], string> = {
@@ -30,11 +35,13 @@ export const GameHud: React.FC<GameHudProps> = ({
   minimapRects,
   minimapRef,
   speedTextRef,
-  nitroBarRef,
+  instrumentsRef,
   onToggleMute,
   onCycleCamera,
   onFlipCar,
   onPause,
+  onSaveRaceRecord,
+  onSaveDestructionRecord,
 }) => {
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -109,6 +116,16 @@ export const GameHud: React.FC<GameHudProps> = ({
       const data=minimapRef.current;if(!data)return;
       if((data.mapRevision??0)!==mapRevision){mapRevision=data.mapRevision??0;resizeMap();}
       ctx.clearRect(0,0,size,size);ctx.drawImage(background,0,0,size,size);
+      const race=data.timeAttack;
+      if(race){
+        if(race.active){
+          ctx.save();ctx.strokeStyle='rgba(120,231,219,.85)';ctx.lineWidth=2.5;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();
+          race.route.forEach((p,i)=>{if(i===0)ctx.moveTo(toPx(p.x),toPx(p.z));else ctx.lineTo(toPx(p.x),toPx(p.z));});ctx.stroke();ctx.restore();
+        }
+        const marker=race.active?race.next:{...race.start,index:0,finish:false};
+        if(marker){const mx=toPx(marker.x),mz=toPx(marker.z);ctx.beginPath();ctx.fillStyle=marker.finish?'#e8ca82':'#91e4d6';ctx.arc(mx,mz,8,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#193844';ctx.lineWidth=1.5;ctx.stroke();ctx.fillStyle='#152d37';ctx.font='bold 13px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(marker.finish?'F':marker.index?String(marker.index):'S',mx,mz+.5);}
+      }
+      if(data.destructionMission){const p=data.destructionMission.start,x=toPx(p.x),y=toPx(p.z);ctx.beginPath();ctx.arc(x,y,8,0,Math.PI*2);ctx.fillStyle='#efbd76';ctx.fill();ctx.strokeStyle='#193844';ctx.lineWidth=1.5;ctx.stroke();ctx.fillStyle='#193844';ctx.font='bold 12px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('D',x,y+.5);}
           // Pickups & Civilian Traffic
           for (const ent of data.entities) {
             const ex = toPx(ent.x);
@@ -148,6 +165,8 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 md:p-5">
+      <TimeAttackHud race={hud.timeAttack} onSaveRecord={onSaveRaceRecord}/>
+      <DestructionMissionHud mission={hud.destructionMission} onSaveRecord={onSaveDestructionRecord}/>
       {/* TOP BAR: Score Left | Smash Callout Center | Utility Buttons Right */}
       <div className="flex items-start justify-between gap-4">
         {/* Top-Left Score, Combo & Zone */}
@@ -170,6 +189,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
             </div>
 
+            <div className="mt-1 text-[10px] font-bold text-slate-300">파괴 <span className="ml-1 tabular-nums text-orange-300">{hud.propsSmashed.toLocaleString()}</span></div>
             {/* Combo decay bar */}
             {hud.combo > 0 && (
               <div className="mt-1.5 h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
@@ -192,7 +212,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {/* Top-Center Transient Smash Callout */}
         <div className="hidden md:flex flex-col items-center pt-1">
-          {hud.lastSmashLabel && (
+          {hud.lastSmashLabel && (!hud.timeAttack||hud.timeAttack.phase==='idle') && (!hud.destructionMission||hud.destructionMission.phase==='idle') && (
             <div
               className="px-4 py-1.5 rounded-lg border-2 border-slate-900 text-amber-300 font-black text-base tracking-wide shadow-[0_4px_0_rgba(15,23,42,0.85)]"
               style={{ backgroundColor: 'rgba(15, 23, 42, 0.88)' }}
@@ -287,11 +307,11 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM BAR: Minimap Left | Speedometer, Chaos & Nitro Right */}
+      {/* Minimap stays left; the transparent instruments sit at the screen centre. */}
       <div className="flex items-end justify-between gap-4">
         {/* Bottom-Left City Minimap */}
         <div
-          className="rounded-xl p-1.5 border-2 border-slate-900 shadow-[0_4px_0_rgba(15,23,42,0.85)]"
+          className="city-minimap rounded-xl p-1.5 border-2 border-slate-900 shadow-[0_4px_0_rgba(15,23,42,0.85)]"
           style={{ backgroundColor: 'rgba(15, 23, 42, 0.85)' }}
         >
           <canvas
@@ -305,48 +325,8 @@ export const GameHud: React.FC<GameHudProps> = ({
           />
         </div>
 
-        {/* Bottom-Right Speedometer, Smash Count & Nitro (No HP Limit!) */}
-        <div
-          className="rounded-xl px-4 py-3 border-2 border-slate-900 shadow-[0_4px_0_rgba(15,23,42,0.85)] w-[210px] max-w-[calc(50vw-24px)] md:max-w-none shrink-0"
-          style={{ backgroundColor: 'rgba(15, 23, 42, 0.86)' }}
-        >
-          <div className="flex items-baseline justify-between mb-2">
-            <span className="text-[10px] font-bold tracking-widest text-slate-300">SPEED</span>
-            <div className="flex items-baseline gap-1">
-              <span
-                ref={speedTextRef}
-                className="text-3xl font-black text-white tabular-nums leading-none"
-              >
-                {hud.speedKmh}
-              </span>
-              <span className="text-xs font-bold text-amber-300">KM/H</span>
-            </div>
-          </div>
-
-          {/* Smashed Objects Counter */}
-          <div className="flex items-center justify-between text-[11px] font-bold text-slate-300 mb-2 pb-1.5 border-b border-slate-700/80">
-            <span>파괴 오브젝트 · 브레이크 [Shift]</span>
-            <span className="text-orange-400 font-black tabular-nums">
-              {hud.propsSmashed.toLocaleString()}개
-            </span>
-          </div>
-
-          {/* Nitro Boost Bar */}
-          <div>
-            <div className="flex justify-between text-[10px] font-bold text-slate-300 mb-0.5">
-              <span>니트로 [Ctrl] · 점프 [Space]</span>
-              <span className="tabular-nums">{Math.round((hud.nitro / hud.maxNitro) * 100)}%</span>
-            </div>
-            <div className="h-2.5 w-full bg-slate-800 rounded-full overflow-hidden border border-slate-950">
-              <div
-                ref={nitroBarRef}
-                className="h-full bg-sky-400 origin-left"
-                style={{ transform: `scaleX(${Math.max(0, Math.min(1, hud.nitro / hud.maxNitro))})` }}
-              />
-            </div>
-          </div>
-        </div>
       </div>
+      <DrivingInstruments speed={hud.speedKmh} nitroRatio={hud.nitro/hud.maxNitro} instrumentsRef={instrumentsRef} speedTextRef={speedTextRef}/>
     </div>
   );
 };

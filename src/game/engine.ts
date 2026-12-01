@@ -2,6 +2,10 @@ import { TRAFFIC_TYPES, TRAFFIC_SPECS } from './rc-vehicles';
 import { TrafficRoute,advanceTraffic,createTrafficPose } from './traffic-motion';
 import { CameraFollow,cameraImpactOffset } from './camera-follow';
 import { BuildingDemolition,buildingFragments,disposeBuildingFragments } from './demolition';
+import {TimeAttack} from './time-attack';
+import {TimeAttackWorld} from './time-attack-world';
+import {DestructionMission,DESTRUCTION_SITE,DESTRUCTION_DURATION} from './destruction-mission';
+import {MissionStation} from './mission-station';
 import {propImpactMass,impactMotion,impactVehicleRetention,buildingImpactMass,trafficImpactMass} from './impact-response';
 import { addPlayerCollisionShapes } from './vehicle-body';
 import { VehicleJump } from './vehicle-jump';
@@ -19,6 +23,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
   applySmashScore,
+  balancedPropPoints,
   CAMERA_OFFSETS,
   clampVehicleAboveGround,
   COLLISION_GROUPS,
@@ -61,10 +66,17 @@ export interface EngineCallbacks {
   onDemolitionModeChange?:(enabled:boolean)=>void;
   onStateChange: (state: GameState) => void;
   onHudUpdate: (hud: HudSnapshot) => void;
+  onRaceFade?:(opacity:number)=>void;
   onFastTick?: (speedKmh: number, nitroRatio: number, minimap: MinimapData) => void;
 }
 
 export interface EngineHandle {
+  startTimeAttack:()=>boolean;
+  cancelTimeAttack:()=>void;
+  saveTimeAttackRecord:(name:string)=>boolean;
+  startDestructionMission:()=>boolean;
+  cancelDestructionMission:()=>void;
+  saveDestructionRecord:(name:string)=>boolean;
   setDemolitionMode:(enabled:boolean)=>void;
   startGame: (initialKeys?: readonly string[]) => void;
   pauseGame: () => void;
@@ -252,6 +264,18 @@ export function mountCitySimulation(
     shadowTex,
   });
   const trafficRoutes=worldData.trafficLoops.map(loop=>new TrafficRoute(loop));
+  const race=new TimeAttack();
+  const destructionMission=new DestructionMission();
+  const destructionWorld=new MissionStation(DESTRUCTION_SITE.start,DESTRUCTION_SITE.yaw,DESTRUCTION_SITE.board,'SMASH RUSH','SCORE',`${DESTRUCTION_DURATION} SEC · LOCAL TOP 5`,0xeac181,false,0);
+  scene.add(destructionWorld.group);world.addBody(destructionWorld.boardBody);destructionWorld.setRecords(destructionMission.records.map(r=>({name:r.name,value:r.score.toLocaleString()})));
+  const challengeActive=()=>race.active||destructionMission.active;
+  const controlsLocked=()=>race.controlsLocked||destructionMission.controlsLocked;
+  const boardSites=[[-36,-10.8],[-45,-10.8],[-27,-10.8],[-36,10.8]];
+  const boardSite=boardSites.map(([x,z])=>({x:x*CITY_SCALE,z:z*CITY_SCALE})).sort((a,b)=>{
+    const clearance=(p:{x:number;z:number})=>Math.min(...worldData.props.map(prop=>Math.hypot((prop.spawnPos[0]-p.x)*.5,prop.spawnPos[2]-p.z)-Math.min(2,prop.halfExtents[0])));
+    return clearance(b)-clearance(a);
+  })[0];
+  const raceWorld=new TimeAttackWorld(race.course,boardSite);scene.add(raceWorld.group);world.addBody(raceWorld.boardBody);raceWorld.setRecords(race.records);raceWorld.update(race,0);
 
   styleSceneObject(scene);
   const sceneryLod=new SceneryLod(scene);
@@ -504,8 +528,9 @@ export function mountCitySimulation(
     rock:'바위 격파!',
   };
 
+  const propScore=(prop:DestructibleProp,multiplier:number)=>destructionMission.active?destructionMission.recordSmash(prop.id,prop.kind,prop.points,multiplier):applySmashScore({basePoints:balancedPropPoints(prop.kind,prop.points),currentScore:score,currentCombo:combo,vehicleMultiplier:multiplier});
   const handlePropSmash = (prop: DestructibleProp, impactSpeed: number) => {
-    if (prop.smashed||prop.indestructible) return;
+    if (prop.smashed||prop.indestructible||destructionMission.controlsLocked) return;
     const spec = VEHICLE_SPECS[currentVehicleId];
     const px = prop.body.position.x;
     const py = prop.body.position.y;
@@ -545,12 +570,7 @@ export function mountCitySimulation(
       chassisBody.velocity.z *= retention;
 
       propsSmashed += 1;
-      const res = applySmashScore({
-        basePoints: prop.points,
-        currentScore: score,
-        currentCombo: combo,
-        vehicleMultiplier: spec.smashMultiplier,
-      });
+      const res=propScore(prop,spec.smashMultiplier);
       score = res.nextScore;
       combo = res.nextCombo;
       comboTimer = res.comboTimer;
@@ -591,12 +611,7 @@ export function mountCitySimulation(
     chassisBody.velocity.z *= slowdown;
 
     propsSmashed += 1;
-    const res = applySmashScore({
-      basePoints: prop.points,
-      currentScore: score,
-      currentCombo: combo,
-      vehicleMultiplier: spec.smashMultiplier,
-    });
+    const res=propScore(prop,spec.smashMultiplier);
     score = res.nextScore;
     combo = res.nextCombo;
     comboTimer = res.comboTimer;
@@ -825,8 +840,64 @@ export function mountCitySimulation(
   // 6. UNIFIED INPUT HYGIENE
   // ============================================================
   const keysPressed = new Set<string>();
+  const raceTraffic=new Map<AiVehicle,{visible:boolean;mask:number;response:boolean}>();
+  let raceBodyMask=-1;
+  let raceBodyLocked=false;
+  const raceHoldPosition=new CANNON.Vec3(),raceHoldQuaternion=new CANNON.Quaternion();
+  const releaseRaceCar=()=>{
+    if(!raceBodyLocked)return;raceBodyLocked=false;chassisBody.type=CANNON.Body.DYNAMIC;chassisBody.collisionFilterMask=raceBodyMask;chassisBody.updateMassProperties();chassisBody.aabbNeedsUpdate=true;chassisBody.wakeUp();
+    for(let i=0;i<4;i++)vehicle.setBrake(0,i);handlingController?.reset();jumpController?.reset();
+  };
+  const raceEnvironment=(active:boolean)=>{
+    if(active){for(const ai of aiVehicles){raceTraffic.set(ai,{visible:ai.mesh.visible,mask:ai.body.collisionFilterMask,response:ai.body.collisionResponse});ai.mesh.visible=false;ai.body.collisionFilterMask=0;ai.body.collisionResponse=false;ai.body.velocity.setZero();ai.body.angularVelocity.setZero();}}
+    else{for(const [ai,state] of raceTraffic){ai.mesh.visible=state.visible;ai.body.collisionFilterMask=state.mask;ai.body.collisionResponse=state.response;ai.body.wakeUp();}raceTraffic.clear();}
+    for(const pickup of worldData.pickups)pickup.mesh.visible=!active&&pickup.active;
+  };
+  const holdRaceCar=()=>{
+    const spec=VEHICLE_SPECS[currentVehicleId];
+    chassisBody.position.copy(raceHoldPosition);chassisBody.quaternion.copy(raceHoldQuaternion);
+    chassisBody.velocity.setZero();chassisBody.angularVelocity.setZero();chassisBody.force.setZero();chassisBody.torque.setZero();
+    chassisBody.previousPosition.copy(chassisBody.position);chassisBody.interpolatedPosition.copy(chassisBody.position);chassisBody.previousQuaternion.copy(chassisBody.quaternion);chassisBody.interpolatedQuaternion.copy(chassisBody.quaternion);chassisBody.aabbNeedsUpdate=true;
+    for(let i=0;i<4;i++){vehicle.applyEngineForce(0,i);vehicle.setBrake(spec.maxBrakeForce,i);vehicle.setSteeringValue(0,i);}
+    if(handlingController)handlingController.enabled=false;
+  };
+  const lockRaceCar=()=>{
+    if(!raceBodyLocked){raceBodyMask=chassisBody.collisionFilterMask;raceBodyLocked=true;raceHoldPosition.copy(chassisBody.position);raceHoldQuaternion.copy(chassisBody.quaternion);}
+    chassisBody.type=CANNON.Body.KINEMATIC;chassisBody.collisionFilterMask=0;chassisBody.updateMassProperties();holdRaceCar();
+  };
+  const alignRaceCar=()=>{
+    const start=destructionMission.active?DESTRUCTION_SITE.start:race.course.start,yaw=destructionMission.active?DESTRUCTION_SITE.yaw:race.course.startYaw,spec=VEHICLE_SPECS[currentVehicleId];raceHoldPosition.set(start.x,start.y+spec.wheelRadius+spec.suspensionRestLength+.04,start.z);raceHoldQuaternion.setFromEuler(0,yaw,0);
+    holdRaceCar();syncCarVisuals();handlingController?.reset();jumpController?.reset();cameraFollow.reset(chassisBody.position,yaw);
+    const cfg=CAMERA_OFFSETS[cameraPreset];camPullFraction=1;camCeilingHeight=cfg.height;camCeilingDist=cfg.dist;camera.fov=cfg.fov;camera.updateProjectionMatrix();
+    nitro=spec.nitroCapacity;driftAmount=0;trauma=hitstopTimer=stuckFlippedTimer=recoveringFlipTimer=0;
+  };
+  const cancelTimeAttack=()=>{if(destructionMission.active)return;releaseRaceCar();raceEnvironment(false);race.cancel();race.update(0,chassisBody.position);keysPressed.clear();nitroVisualActive=false;nitroLights.clear();callbacks.onRaceFade?.(0);};
+  const saveTimeAttackRecord=(name:string):boolean=>{
+    if(!race.saveResult(name))return false;raceWorld.setRecords(race.records);cancelTimeAttack();emitHudSnapshot();return true;
+  };
+  const startTimeAttack=():boolean=>{
+    if(gameState!=='playing'||destructionMission.active||!race.canEnter(chassisBody.position))return false;
+    releaseRaceCar();raceEnvironment(false);race.start();keysPressed.clear();
+    nitro=VEHICLE_SPECS[currentVehicleId].nitroCapacity;nitroVisualActive=false;nitroLights.clear();particles.clearSkidTrails();particles.clearFracturePieces();waterEffects.clearTransient();explosionSystem.clear();hitstopTimer=trauma=0;stuckFlippedTimer=recoveringFlipTimer=0;
+    handlingController?.reset();jumpController?.reset();lockRaceCar();emitHudSnapshot();return true;
+  };
+  const cancelDestructionMission=()=>{
+    if(race.active)return;releaseRaceCar();raceEnvironment(false);destructionMission.cancel();destructionMission.update(0,chassisBody.position);keysPressed.clear();nitroVisualActive=false;nitroLights.clear();callbacks.onRaceFade?.(0);
+  };
+  const saveDestructionRecord=(name:string):boolean=>{
+    if(!destructionMission.saveResult(name))return false;destructionWorld.setRecords(destructionMission.records.map(r=>({name:r.name,value:r.score.toLocaleString()})));cancelDestructionMission();emitHudSnapshot();return true;
+  };
+  const startDestructionMission=():boolean=>{
+    if(gameState!=='playing'||race.active||!destructionMission.canEnter(chassisBody.position))return false;
+    releaseRaceCar();raceEnvironment(false);destructionMission.start();keysPressed.clear();score=combo=comboTimer=propsSmashed=0;lastSmashLabel=null;lastSmashLabelTimer=0;
+    nitro=VEHICLE_SPECS[currentVehicleId].nitroCapacity;nitroVisualActive=false;nitroLights.clear();particles.clearSkidTrails();particles.clearFracturePieces();waterEffects.clearTransient();explosionSystem.clear();hitstopTimer=trauma=stuckFlippedTimer=recoveringFlipTimer=0;
+    handlingController?.reset();jumpController?.reset();lockRaceCar();emitHudSnapshot();return true;
+  };
   const onKeyDown = (e: KeyboardEvent) => {
     const code = e.code;
+    if(e.target instanceof Element&&e.target.closest('input,textarea,select,[contenteditable="true"]'))return;
+    if(code==='Enter'&&e.target instanceof Element&&e.target.closest('button'))return;
+    if(race.phase==='finished'||destructionMission.phase==='finished')return;
     if ((e.ctrlKey&&gameState==='playing')||['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'ControlLeft', 'ControlRight'].includes(code)) {
       e.preventDefault();
     }
@@ -836,13 +907,17 @@ export function mountCitySimulation(
     soundEngine.unlock();
 
     if (gameState === 'playing') {
-      if (code === 'Escape' || code === 'KeyP') {
+      if(code==='Enter'){
+        if(startDestructionMission()||startTimeAttack())e.preventDefault();
+      } else if(code==='Backspace'&&challengeActive()){
+        e.preventDefault();if(destructionMission.active)cancelDestructionMission();else cancelTimeAttack();emitHudSnapshot();
+      } else if (code === 'Escape' || code === 'KeyP') {
         pauseGame();
       } else if (code === 'KeyC') {
         cycleCamera();
-      } else if (code === 'KeyR') {
+      } else if (code === 'KeyR'&&!controlsLocked()) {
         flipCar();
-      } else if (code === 'Space') {
+      } else if (code === 'Space'&&!controlsLocked()) {
         jumpController?.request();
       } else if (code === 'KeyT') {
         dayNight.advance();
@@ -860,6 +935,7 @@ export function mountCitySimulation(
 
   const clearInputs = () => {
     keysPressed.clear();
+    if(document.hidden&&gameState==='playing'&&challengeActive())pauseGame();
   };
 
   window.addEventListener('keydown', onKeyDown);
@@ -884,6 +960,7 @@ export function mountCitySimulation(
   // ============================================================
   const updateVehicleControls = (dt: number) => {
     const spec = VEHICLE_SPECS[currentVehicleId];
+    if(controlsLocked()){holdRaceCar();nitroVisualActive=false;return {speedKmh:0,boosting:false};}
     const forward = keysPressed.has('ArrowUp');
     const backward = keysPressed.has('ArrowDown');
     const left = keysPressed.has('ArrowLeft');
@@ -935,7 +1012,7 @@ export function mountCitySimulation(
       chassisBody.applyImpulse(_cannonVec);
 
     } else {
-      nitro = Math.min(spec.nitroCapacity, nitro + 14 * dt);
+      if(!race.active)nitro = Math.min(spec.nitroCapacity, nitro + 14 * dt);
     }
 
     handlingController?.setControls({ steering: (left ? 1 : 0) - (right ? 1 : 0), handbrake: brakeHeld, engineForce, brakeForce });
@@ -1235,7 +1312,7 @@ export function mountCitySimulation(
       }
 
       if (p.smashed) {
-        p.respawnTimer -= dt;
+        if(!destructionMission.active)p.respawnTimer -= dt;
         if (p.respawnTimer <= 0) {
           const distSq = (px - p.spawnPos[0]) ** 2 + (pz - p.spawnPos[2]) ** 2;
           if (distSq > 120) {
@@ -1257,7 +1334,7 @@ export function mountCitySimulation(
       }
 
       if (p.scatterTimer > 0) {
-        p.scatterTimer -= dt;
+        if(!destructionMission.active)p.scatterTimer -= dt;
         if (p.scatterTimer <= 0) {
           const distSq = (px - p.spawnPos[0]) ** 2 + (pz - p.spawnPos[2]) ** 2;
           if (distSq > 160) {
@@ -1270,17 +1347,12 @@ export function mountCitySimulation(
             p.scatterTimer = 2.0;
           }
         }
-      } else if (p.kind === 'bowlingPin' && p.smashCooldown <= 0 && p.body.velocity.lengthSquared() > 3.2) {
+      } else if (p.kind === 'bowlingPin' && p.smashCooldown <= 0 && p.body.velocity.lengthSquared() > 3.2 && (!destructionMission.active||destructionMission.phase==='running')) {
         // Domino strike: bowling ball or another pin knocked this pin over!
         p.smashCooldown = 1.2;
         p.scatterTimer = 9.0;
         propsSmashed += 1;
-        const res = applySmashScore({
-          basePoints: p.points,
-          currentScore: score,
-          currentCombo: combo,
-          vehicleMultiplier: spec.smashMultiplier,
-        });
+        const res=propScore(p,spec.smashMultiplier);
         score = res.nextScore;
         combo = res.nextCombo;
         comboTimer = res.comboTimer;
@@ -1392,7 +1464,7 @@ export function mountCitySimulation(
 
         soundEngine.playCartoonBoop(actor.kind !== 'pedestrian');
         particles.spawnBurst(actor.x, actor.y + 0.9, actor.z, 9, 0xfacc15, { speed: 6, upward: 6, scale: 0.78 });
-        const res = applySmashScore({
+        if(!destructionMission.active){const res = applySmashScore({
           basePoints: actor.points,
           currentScore: score,
           currentCombo: combo,
@@ -1403,7 +1475,7 @@ export function mountCitySimulation(
         comboTimer = res.comboTimer;
         propsSmashed += 1;
         lastSmashLabel = `${actor.kind === 'pedestrian' ? '행인 점프!' : actor.kind === 'dog' ? '강아지 폴짝!' : '오리 꽥꽥!'} +${res.awarded}`;
-        lastSmashLabelTimer = 1.4;
+        lastSmashLabelTimer = 1.4;}
         continue;
       }
 
@@ -1636,7 +1708,7 @@ export function mountCitySimulation(
 
         if (pk.kind === 'nitro') {
           nitro = spec.nitroCapacity;
-          lastSmashLabel = '니트로 풀충전!';
+          lastSmashLabel = '부스터 풀충전!';
           lastSmashLabelTimer = 1.6;
           particles.spawnBurst(pk.x, pk.y, pk.z, 12, 0x38bdf8, { speed: 6, upward: 6 });
         } else {
@@ -1770,6 +1842,8 @@ export function mountCitySimulation(
     const pz = chassisBody.position.z;
     const inside = updateBuildingOcclusion(0.016);
     callbacks.onHudUpdate({
+      timeAttack:race.snapshot(),
+      destructionMission:destructionMission.snapshot(),
       score,
       bestScore,
       combo,
@@ -1849,6 +1923,12 @@ export function mountCitySimulation(
       updateBuildingOcclusion(dt);
       worldData.waterMesh.position.y = (-1.35 + Math.sin(now * 0.0009) * 0.05)*CITY_SCALE;
     } else if (gameState === 'playing') {
+      const missionEvents=destructionMission.update(destructionMission.phase==='running'?rawDt:dt,chassisBody.position);
+      if(race.active)destructionMission.ready=false;
+      if(missionEvents.align){if(destructionMission.phase==='staging'){resetAllWorldEntities();raceEnvironment(true);score=combo=comboTimer=propsSmashed=0;}alignRaceCar();}
+      if(missionEvents.prepared||missionEvents.resultReady){keysPressed.clear();emitHudSnapshot();}
+      if(missionEvents.go){releaseRaceCar();soundEngine.playPickup('nitro');emitHudSnapshot();}
+      if(missionEvents.finished){lockRaceCar();keysPressed.clear();nitroVisualActive=false;nitroLights.clear();particles.endSkidTrails();trauma=hitstopTimer=0;soundEngine.playPickup('nitro');emitHudSnapshot();}
       elapsedSeconds += dt;
       if (comboTimer > 0) {
         comboTimer -= dt;
@@ -1891,12 +1971,11 @@ export function mountCitySimulation(
         enforceSolidBuildings(dt);
         syncCarVisuals();
         for(const item of worldData.physicsDecorations){item.mesh.position.set(item.body.position.x,item.body.position.y,item.body.position.z);item.mesh.quaternion.set(item.body.quaternion.x,item.body.quaternion.y,item.body.quaternion.z,item.body.quaternion.w);}
-        updateAiVehicles(dt);
+        if(!challengeActive())updateAiVehicles(dt);
         updateLivingActors(dt);
         updatePropsAndHydrants(dt);
         explosionSystem.update();
-        updatePickups(dt);
-        updateBoostPads(dt);
+        if(!challengeActive()){updatePickups(dt);updateBoostPads(dt);}
         soundEngine.updateContinuous({
           active: true,
           speedKmh: ctrl.speedKmh,
@@ -1904,6 +1983,20 @@ export function mountCitySimulation(
         });
       }
 
+      if(controlsLocked())holdRaceCar();
+      const raceEvents=race.update(race.phase==='running'?rawDt:dt,chassisBody.position);
+      if(destructionMission.active){race.ready=false;score=destructionMission.score;propsSmashed=destructionMission.destroyed;combo=destructionMission.combo;comboTimer=destructionMission.comboTimer;}
+      if(raceEvents.align){
+        if(race.phase==='staging'){resetAllWorldEntities();raceEnvironment(true);}
+        alignRaceCar();
+      }
+      if(raceEvents.prepared||raceEvents.resultReady){keysPressed.clear();emitHudSnapshot();}
+      if(raceEvents.go){releaseRaceCar();soundEngine.playPickup('nitro');}
+      if(raceEvents.refills){
+        nitro=Math.min(VEHICLE_SPECS[currentVehicleId].nitroCapacity,nitro+35*raceEvents.refills);soundEngine.playPickup('nitro');
+        particles.spawnBurst(chassisBody.position.x,chassisBody.position.y,chassisBody.position.z,5,0x8de2dc,{speed:1.2,upward:1,scale:.45,life:.4});
+      }
+      if(raceEvents.finished){lockRaceCar();keysPressed.clear();nitroVisualActive=false;nitroLights.clear();particles.endSkidTrails();trauma=hitstopTimer=0;soundEngine.playPickup('nitro');emitHudSnapshot();}
       particles.update(dt);
       worldData.waterMesh.position.y = (-1.35 + Math.sin(now * 0.0009) * 0.05)*CITY_SCALE;
       if (worldData.cargoShip) {
@@ -1926,15 +2019,17 @@ export function mountCitySimulation(
         _vecA.set(0, 0, 1).applyQuaternion(playerVisual.group.quaternion);
         const heading = Math.atan2(_vecA.x, _vecA.z);
         const entities: MinimapEntity[] = [];
-        for (const ai of aiVehicles) {
+        for (const ai of challengeActive()?[]:aiVehicles) {
           entities.push({ x: ai.body.position.x, z: ai.body.position.z, type: 'traffic' });
         }
         for (const pk of worldData.pickups) {
-          if (pk.active && pk.kind === 'nitro') {
+          if (!challengeActive()&&pk.active && pk.kind === 'nitro') {
             entities.push({ x: pk.x, z: pk.z, type: 'pickup' });
           }
         }
         callbacks.onFastTick(spdKmh, nitro / spec.nitroCapacity, {
+          timeAttack:{active:race.guidanceVisible,start:race.course.start,route:race.course.minimapPoints,next:race.guidanceVisible?race.course.gates[race.checkpoint]:null,checkpoint:race.checkpoint},
+          destructionMission:{start:DESTRUCTION_SITE.start,active:destructionMission.active},
           playerX: chassisBody.position.x,
           playerZ: chassisBody.position.z,
           playerHeading: heading,
@@ -1961,6 +2056,8 @@ export function mountCitySimulation(
           });
         }
         callbacks.onHudUpdate({
+          timeAttack:race.snapshot(),
+          destructionMission:destructionMission.snapshot(),
           score,
           bestScore,
           combo,
@@ -1983,6 +2080,11 @@ export function mountCitySimulation(
     worldData.fixtureBatcher?.update();
     nitroLights.update(gameState === 'paused' ? 0 : dt, camera, playerVisual.group, VEHICLE_SPECS[currentVehicleId], gameState === 'playing' && nitroVisualActive);
     explosionLights.update(gameState === 'paused' ? 0 : dt);
+    raceWorld.update(race,gameState==='paused'?0:dt,camera,playerVisual.group.position);
+    destructionWorld.update(gameState==='paused'?0:dt,!race.active&&destructionMission.phase==='idle'&&destructionMission.ready,camera,playerVisual.group.position);
+    callbacks.onRaceFade?.(Math.max(race.fadeOpacity,destructionMission.fadeOpacity));
+    if(import.meta.env.DEV)document.body.dataset.destructionMission=JSON.stringify({...destructionMission.snapshot(),start:DESTRUCTION_SITE.start,board:destructionWorld.boardBody.position.toArray()});
+    if(import.meta.env.DEV)document.body.dataset.race=JSON.stringify({...race.snapshot(),progress:Math.round(race.progress),length:Math.round(race.course.length),refills:race.collected.size,start:race.course.start,board:raceWorld.boardBody.position.toArray()});
     sceneryLod.update(dt,camera);
     const renderStart=performance.now();renderer.info.autoReset=false;renderer.info.reset();
     finishing.render(dt);
@@ -2005,6 +2107,8 @@ export function mountCitySimulation(
   // 11. PUBLIC ENGINE CONTROLLER METHODS
   // ============================================================
   const startGame = (initialKeys: readonly string[] = []) => {
+    cancelTimeAttack();
+    cancelDestructionMission();
     const enteringFromTitle = gameState === 'title';
     soundEngine.unlock();
     if (document.activeElement instanceof HTMLElement) {
@@ -2089,6 +2193,8 @@ export function mountCitySimulation(
   };
 
   const returnToTitle = () => {
+    cancelTimeAttack();
+    cancelDestructionMission();
     keysPressed.clear();
     soundEngine.silenceAll();
     spawnPlayerVehicle(currentVehicleId, false);
@@ -2118,7 +2224,7 @@ export function mountCitySimulation(
   };
 
   const flipCar = () => {
-    if (gameState !== 'playing') return;
+    if (gameState !== 'playing'||controlsLocked()) return;
     driftAmount = 0;
     handlingController?.reset();
     jumpController?.reset();
@@ -2140,6 +2246,8 @@ export function mountCitySimulation(
   };
 
   const dispose = () => {
+    cancelTimeAttack();cancelDestructionMission();raceWorld.dispose();if(raceWorld.boardBody.world===world)world.removeBody(raceWorld.boardBody);
+    destructionWorld.dispose();if(destructionWorld.boardBody.world===world)world.removeBody(destructionWorld.boardBody);
     disposed = true;
     scene.userData.disposed=true;
     cancelAnimationFrame(frameId);
@@ -2169,6 +2277,12 @@ export function mountCitySimulation(
   };
 
   return {
+    startTimeAttack,
+    cancelTimeAttack:()=>{cancelTimeAttack();emitHudSnapshot();},
+    saveTimeAttackRecord,
+    startDestructionMission,
+    cancelDestructionMission:()=>{cancelDestructionMission();emitHudSnapshot();},
+    saveDestructionRecord,
     setDemolitionMode,
     startGame,
     pauseGame,

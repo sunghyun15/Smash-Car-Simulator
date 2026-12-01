@@ -3,6 +3,7 @@ import { voxelizeObject } from './voxel-art';
 import * as THREE from 'three';
 import { softBox, woodBox, naturalMaterial, branchBetween } from './environment-art';
 import { createTreeCanopy } from './vegetation';
+import {balancedPropPoints} from './rules';
 import type { ActorKind, AiCarKind, FracturePieceTemplate, PropKind, VehicleSpec } from './types';
 
 export interface BuiltCarVisual {
@@ -212,7 +213,7 @@ export function createPropVisual(kind: PropKind): BuiltPropResult {
     else if(kind.startsWith('tree'))group.userData.natural=true;
     else voxelizeObject(group,.22);
     const extents=halfExtents.map(value=>value*scale) as [number,number,number];
-    return {group,halfExtents:extents,mass:mass*scale*scale,points,parts:extractFractureParts(group,extents[1]),...extra};
+    return {group,halfExtents:extents,mass:mass*scale*scale,points:balancedPropPoints(kind,points),parts:extractFractureParts(group,extents[1]),...extra};
   };
 
   switch (kind) {

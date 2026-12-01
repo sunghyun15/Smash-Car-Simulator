@@ -1,5 +1,7 @@
 import type * as THREE from 'three';
 import type * as CANNON from 'cannon-es';
+import type {TimeAttackSnapshot} from './time-attack';
+import type {DestructionSnapshot} from './destruction-mission';
 
 export type GameState = 'title' | 'playing' | 'paused';
 
@@ -32,6 +34,8 @@ export interface VehicleSpec {
 }
 
 export interface HudSnapshot {
+  timeAttack?:TimeAttackSnapshot;
+  destructionMission?:DestructionSnapshot;
   score: number;
   bestScore: number;
   combo: number;
@@ -55,6 +59,8 @@ export interface MinimapEntity {
 }
 
 export interface MinimapData {
+  destructionMission?:{start:{x:number;z:number};active:boolean};
+  timeAttack?:{active:boolean;start:{x:number;z:number};route:readonly {x:number;z:number}[];next:{x:number;z:number;index:number;finish:boolean}|null;checkpoint:number};
   mapRevision?:number;
   playerX: number;
   playerZ: number;
