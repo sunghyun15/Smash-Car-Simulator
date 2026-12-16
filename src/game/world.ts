@@ -90,6 +90,8 @@ export function buildCityWorld(params: {
   propMat: CANNON.Material;
   anisotropy: number;
   shadowTex: THREE.Texture;
+  /** Preserve editable source objects for the Unity scene exporter. Gameplay still batches normally. */
+  editableExport?: boolean;
 }): WorldBuildResult {
   const { scene, world, groundMat, propMat, anisotropy, shadowTex } = params;
   const existingObjects=new Set(scene.children);
@@ -1506,8 +1508,8 @@ export function buildCityWorld(params: {
   for(const entry of occludableMeshes)entry.material=entry.mesh.material as THREE.MeshStandardMaterial;
   for(const entry of occluders)entry.fadeMaterials=entry.fadeMaterials.map(material=>convertedVoxelMaterial(material) as THREE.MeshStandardMaterial);
   if(import.meta.env.DEV)document.body.dataset.voxel=JSON.stringify(voxelStats);
-  const fixtureBatcher=new FixtureBatcher(scene,props);
-  batchStaticScenery(scene,new Set<THREE.Object3D>([...existingObjects,...props.map(p=>p.mesh),...actors.map(a=>a.mesh),...pickups.map(p=>p.mesh),...physicsDecorations.map(p=>p.mesh),skyDome,waterMesh,cargoShip]),new Set(occludableMeshes.map(entry=>entry.mesh)));
+  const fixtureBatcher=params.editableExport?undefined:new FixtureBatcher(scene,props);
+  if(!params.editableExport)batchStaticScenery(scene,new Set<THREE.Object3D>([...existingObjects,...props.map(p=>p.mesh),...actors.map(a=>a.mesh),...pickups.map(p=>p.mesh),...physicsDecorations.map(p=>p.mesh),skyDome,waterMesh,cargoShip]),new Set(occludableMeshes.map(entry=>entry.mesh)));
   return compactCity(scene,world,{
     demolitionBuildings,
     fixtureBatcher,
