@@ -1,0 +1,40 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: Twilight Sky
+  m_Shader: {fileID: 4800000, guid: 10c51f4e36d571f43a103c1fdfbe8242, type: 3}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords: []
+  m_InvalidKeywords: []
+  m_LightmapFlags: 4
+  m_EnableInstancingVariants: 0
+  m_DoubleSidedGI: 0
+  m_CustomRenderQueue: -1
+  stringTagMap: {}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs: []
+    m_Ints: []
+    m_Floats:
+    - _CloudCover: 0.47
+    - _CloudSpeed: 0.007
+    - _NightBlend: 0
+    m_Colors:
+    - _DuskHorizon: {r: 0.7, g: 0.56, b: 0.7, a: 1}
+    - _DuskZenith: {r: 0.18999997, g: 0.41999996, b: 0.73, a: 1}
+    - _MoonDirection: {r: -0.27533615, g: 0.45399052, b: -0.84739757, a: 0}
+    - _NightHorizon: {r: 0.22999996, g: 0.36999997, b: 0.56999993, a: 1}
+    - _NightZenith: {r: 0.054999977, g: 0.10999996, b: 0.24999997, a: 1}
+    - _SunDirection: {r: 0.5448611, g: 0.22495106, b: -0.8077892, a: 0}
+    - _SunsetColor: {r: 1, g: 0.54999995, b: 0.34999996, a: 1}
+  m_BuildTextureStacks: []
+  m_AllowLocking: 1

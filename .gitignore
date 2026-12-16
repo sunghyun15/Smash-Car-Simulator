@@ -1,10 +1,32 @@
+# Unity generated data
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Ll]ogs/
+[Bb]uild/
+[Bb]uilds/
+[Uu]ser[Ss]ettings/
+*.csproj
+*.sln
+*.user
+*.pidb
+*.booproj
+*.svclog
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+.vs/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Leftover web build caches
 node_modules/
-build/
 dist/
 standalone/
 output/
 coverage/
-.DS_Store
 *.log
 .env*
-!.env.example

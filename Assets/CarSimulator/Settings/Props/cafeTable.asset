@@ -1,0 +1,30 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f8836cf4547c24447bd4c06a2ee0a276, type: 3}
+  m_Name: cafeTable
+  m_EditorClassIdentifier: Assembly-CSharp::CarSimulator.PropDefinition
+  kind: cafeTable
+  points: 90
+  mass: 14
+  minimumImpactKmh: 24
+  physicsToy: 0
+  explosive: 0
+  natural: 0
+  building: 0
+  indestructible: 0
+  maximumFragments: 8
+  explosionRadius: 8.5
+  explosionStrength: 20
+  visualOverride: {fileID: 0}
+  visualOffset: {x: 0, y: 0, z: 0}
+  visualEulerAngles: {x: 0, y: 0, z: 0}
+  visualScale: {x: 1, y: 1, z: 1}

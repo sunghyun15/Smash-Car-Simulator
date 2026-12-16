@@ -1,0 +1,111 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1001 &5833372666231396459
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    serializedVersion: 3
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 7007591236292485129, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_Enabled
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476847541032, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: d8939c0f33583b34987268d0879edfad, type: 2}
+    - target: {fileID: 7405846476849542632, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_Name
+      value: Rock_01 URP
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalPosition.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalRotation.w
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalRotation.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalRotation.y
+      value: -0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalRotation.z
+      value: -0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7405846476849834440, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.z
+      value: 0
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+    m_RemovedGameObjects: []
+    m_AddedGameObjects: []
+    m_AddedComponents:
+    - targetCorrespondingSourceObject: {fileID: 7405846476849542632, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 362192913254583656}
+  m_SourcePrefab: {fileID: 100100000, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+--- !u!1 &3905350585641332099 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: 7405846476849542632, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+  m_PrefabInstance: {fileID: 5833372666231396459}
+  m_PrefabAsset: {fileID: 0}
+--- !u!114 &362192913254583656
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3905350585641332099}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8cc70e561ee05da4ab9c9b5fe719ee4b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::CarSimulator.NatureFragments
+  source: {fileID: 3905350585644233091}
+  cutMaterial: {fileID: 2100000, guid: e6be21cc48cc1664a9db02a1a50962ca, type: 2}
+  pieces:
+  - mesh: {fileID: 4300000, guid: fa92ecd2a2d24b44e8557f0ad48fedf5, type: 2}
+    center: {x: 0.13556828, y: 0.13057235, z: 0.15204355}
+  - mesh: {fileID: 4300000, guid: c744e546fa7ab2845a16041baa1eef69, type: 2}
+    center: {x: 0.1069624, y: 0.010910407, z: 0.20297384}
+  - mesh: {fileID: 4300000, guid: b001366135ec4b04785066520804bd9c, type: 2}
+    center: {x: 0.16788556, y: 0.11327868, z: -0.17939863}
+  - mesh: {fileID: 4300000, guid: 2f9da7551a4d0f44e886b80e3faf237a, type: 2}
+    center: {x: 0.18407811, y: -0.056196183, z: -0.17604896}
+  - mesh: {fileID: 4300000, guid: 5147a61c237a06c4f8c4a39afbe46e14, type: 2}
+    center: {x: -0.2198559, y: 0.10566201, z: 0.16239163}
+  - mesh: {fileID: 4300000, guid: baec8ce1b1ff7cb4ea5304aea9a6f217, type: 2}
+    center: {x: -0.19332099, y: -0.073693246, z: 0.18670584}
+  - mesh: {fileID: 4300000, guid: 8180418a2a3b648449623b51016096d7, type: 2}
+    center: {x: -0.16242334, y: 0.06931828, z: -0.20160544}
+  - mesh: {fileID: 4300000, guid: 3cd3fc0bd8873d843bec0ddbce8f84ee, type: 2}
+    center: {x: -0.15490922, y: -0.059780806, z: -0.15345114}
+--- !u!33 &3905350585644233091 stripped
+MeshFilter:
+  m_CorrespondingSourceObject: {fileID: 7405846476846410216, guid: c6308cb7062fac34e8e50600086b12a1, type: 3}
+  m_PrefabInstance: {fileID: 5833372666231396459}
+  m_PrefabAsset: {fileID: 0}
